@@ -117,4 +117,9 @@
 - [x] `DONE` **REL-003**: GitHub-Release **`v2.2.0`** veröffentlicht.
 - [x] `DONE` **REL-004**: GitHub-Release **`v2.3.0`** veröffentlicht (`0c0e5bd`).
 - [x] `DONE` **REL-005**: GitHub-Release **`v2.4.0`** veröffentlicht (`9d166d8`).
-- [~] `IN_PROGRESS` **REL-006**: **`v2.5.0`** committen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.5.0` setzen & als GitHub-Release veröffentlichen.
+- [x] `DONE` **REL-006**: **`v2.5.0`** committen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.5.0` setzen & als GitHub-Release veröffentlichen.
+  - [x] Commit & Push auf `origin/main` (`c0448c5`)
+  - [x] `npm.cmd run dist:win` (`Setup 2.5.0.exe` `110.938.384` B, `Portable-2.5.0.exe` `100.444.297` B)
+  - [x] Isolierter Smoke-Test (`elo_sync_state` live befüllt, `ExitCode=0`, `0` Restprozesse, `WAL = 0`, `0` Log-Fehler, `878/42/4167` erhalten)
+  - [x] Git-Tag `v2.5.0` gepusht (`c0448c5`)
+  - [x] GitHub-Release `v2.5.0` inkl. beider EXEs veröffentlicht & via `gh release view v2.5.0` verifiziert

@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.5.0`** (Release `v2.5.0` in Vorbereitung; vorheriges Release: **`v2.4.0`**, Tag `9d166d8`)
-- **Aktueller Entwicklungsstand:** **`v2.5.0` Code, Tests (`37/37`), Lint & Typecheck grün — Windows-EXEs, Smoke-Test & GitHub-Release folgen.**
-- **Letzte Aktualisierung:** `2026-12-27T20:56+01:00`
-- **Aktuell bearbeiteter Bereich:** `REL-006` — `v2.5.0` (Automatische Partieerkennung über Elo-Veränderungen) bauen, smoke-testen und veröffentlichen.
+- **Aktuelle Programmversion:** **`2.5.0`** (veröffentlicht als GitHub-Release **`v2.5.0`** inkl. beider Windows-EXEs, Tag auf Commit `c0448c5`)
+- **Aktueller Entwicklungsstand:** **`v2.5.0` vollständig abgeschlossen, getestet (`37/37`), live smoke-getestet (`elo_sync_state`, `0` Restprozesse, `0` Log-Fehler) und auf GitHub Releases veröffentlicht.**
+- **Letzte Aktualisierung:** `2026-12-27T21:04+01:00`
+- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.5.0`.
 
 ---
 
@@ -28,12 +28,12 @@
 | **Vollständiges Schließen über `X`** | `[x] DONE` | `minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard, `taskkill /T /F`, `WAL = 0`, `0` Restprozesse |
 | **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
 | **Automatische Elo-Partieerkennung** | `[x] DONE` | Nutzt `fetchStats` (`/stats`), trennt Rapid/Blitz/Bullet, `90s`-Poll, persistentes `elo_sync_state` (Retry mit Backoff), Priorität `3500`, Duplikatschutz & 3 klare Meldungen |
-| **Release v2.5.0 (EXE + GitHub-Release)** | `[~] IN_PROGRESS` | Tests (`37/37`), Lint & Typecheck grün; `dist:win`, Smoke-Test & Release-Upload folgen |
+| **Release v2.5.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`110.938.384` B), Portable (`100.444.297` B), Smoke-Test bestanden, Release `v2.5.0` online |
 
 ---
 
 ## Aktuelle Aufgabe
-- **`REL-006` (`[~] IN_PROGRESS`)**: `v2.5.0` committen, Windows-Installer & Portable EXE bauen, smoke-testen und als GitHub-Release `v2.5.0` veröffentlichen.
+- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`ELO-001`–`ELO-008` & `REL-006`** (`[x] DONE`) — **`v2.5.0`** gebaut, smoke-getestet und auf GitHub Releases veröffentlicht.
 
 ---
 
@@ -45,14 +45,13 @@
 ---
 
 ## Letzter sicherer Fortschritt
-- **Release-Commit / Tag:** `v2.4.0` → **`9d166d8`** (Feature-Commit: `d308fd1` + Shutdown-Teardown-Fix: `9d166d8`)
-- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.4.0
-  - Installer (`110.935.220` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE.Setup.2.4.0.exe
-  - Portable (`100.449.898` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE-Portable-2.4.0.exe
-- **Verifizierter Shutdown-Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf Kopie der echten DB):**
-  - PE-Versionen: Setup `2.4.0`, Portable `2.4.0`, Unpacked `2.4.0.0`
-  - Während Laufzeit: `4` eigene `SIGMA-ANALYSE.exe`-Prozesse; nach `CloseMainWindow()` (`WM_CLOSE` = `X`): `Exited=True`, `ExitCode=0`, **`0` verbleibende eigene Prozesse**, **`0` verbleibende Stockfish-Prozesse**
-  - `WAL size after exit: 0`, `close_behavior_v240: "1"`, `minimizeToTray: false`, `1 Thread / 128 MB / 10 % CPU / importMode: "all"`
-  - `877 / 877` Partien, `41` Analysen, `4.167` Trainingskarten vollständig erhalten
-  - Log (`logs/sigma-analyse.log`): `[INFO] [startup]` & `[INFO] [shutdown] ... (window_close_x)`, **`0` Fehler / `0` Unhandled Rejections**
+- **Release-Commit / Tag:** `v2.5.0` → **`c0448c5`**
+- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.0
+  - Installer (`110.938.384` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE.Setup.2.5.0.exe
+  - Portable (`100.444.297` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE-Portable-2.5.0.exe
+- **Verifizierter Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf Kopie der echten DB):**
+  - PE-Versionen: Setup `2.5.0`, Portable `2.5.0`, Unpacked `2.5.0.0`
+  - `elo_sync_state` live befüllt: `rapid: 838 (271)`, `blitz: 895 (446)`, `bullet: 664 (74)`
+  - `CloseMainWindow()` → `Exited=True`, `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`
+  - `878` Partien, `42` Analysen, `4.167` Trainingskarten erhalten; **`0` Log-Fehler**
 - **Live-Benchmark (`withoutmax`, temporäre DB):** `877/877` Partien in `34,7 s`, `12/12` Archive fertig, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB; 2. Lauf: `0` neu / `687` übersprungen (`2026/12` HTTP `304`), `0` Duplikate.

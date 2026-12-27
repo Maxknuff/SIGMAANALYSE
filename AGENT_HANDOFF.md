@@ -10,20 +10,21 @@
   - Neue Testsuite: `tests/v250EloWatcher.test.ts` (alle 9 Pflichtszenarien bestanden).
 
 ## 2. Wo wurde aufgehört?
-- **`ELO-001`–`ELO-008`, `typecheck`, `lint` und `test` (`9/9` Dateien, `37/37` Tests) sind fertig.**
-- **Offen (`REL-006`):** Source-Commit + Push, `npm.cmd run dist:win`, isolierter Smoke-Test, Git-Tag `v2.5.0`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
+- **Alle Aufgaben bis einschließlich `ELO-001`–`ELO-008` und `REL-006` sind abgeschlossen (`[x] DONE`).**
+- Veröffentlichtes Release: **`v2.5.0`** (Tag auf `c0448c5`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.0
+  - `SIGMA-ANALYSE.Setup.2.5.0.exe` (`110.938.384` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE.Setup.2.5.0.exe
+  - `SIGMA-ANALYSE-Portable-2.5.0.exe` (`100.444.297` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE-Portable-2.5.0.exe
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
 - `npm.cmd test` → `9/9` Dateien, **`37/37` Tests bestanden** (`6,45 s`)
+- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.5.0`, Portable `2.5.0`, Unpacked `2.5.0.0`, Commit `c0448c5`)
+- Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie): `elo_sync_state` live befüllt (`rapid: 838`, `blitz: 895`, `bullet: 664`), `CloseMainWindow()` → `Exited=True`, `ExitCode=0`, **`0` Restprozesse**, `WAL = 0`, `878/42/4167` erhalten, **`0` Log-Fehler**.
+- `gh release view v2.5.0` → beide `.exe`-Assets verifiziert.
 
 ## 4. Nächster konkreter Arbeitsschritt
-1. Alle Änderungen committen & auf `origin/main` pushen.
-2. `npm.cmd run dist:win` ausführen (`Setup 2.5.0.exe` + `Portable-2.5.0.exe`).
-3. Isolierten Smoke-Test auf DB-Kopie ausführen (`ExitCode=0`, `0` Restprozesse, `0` Log-Fehler, DB intakt).
-4. Git-Tag `v2.5.0` setzen & pushen, GitHub-Release `v2.5.0` mit beiden EXEs veröffentlichen und via `gh release view v2.5.0` verifizieren.
-5. `REL-006` auf `[x] DONE` setzen und finalen Checkpoint committen & pushen.
+- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.5.0`.
 
 ## 6. Umgebungshinweise
 - Windows, **PowerShell 5.1** (`npm.cmd`/`npx.cmd`, `;` statt `&&`).
