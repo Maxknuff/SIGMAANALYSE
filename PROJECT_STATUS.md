@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.4.0`** (Build & Release `v2.4.0` in Vorbereitung; vorheriges Release: **`v2.3.0`**, Tag `0c0e5bd`)
-- **Aktueller Entwicklungsstand:** **`v2.4.0` Code, Tests (`34/34`), Lint, Typecheck & Produktions-Build erfolgreich — Windows-EXEs & realer Shutdown-Smoke-Test folgen.**
-- **Letzte Aktualisierung:** `2026-12-27T20:20+01:00`
-- **Aktuell bearbeiteter Bereich:** `REL-005` — Windows-EXEs bauen, vollständigen Prozess-Shutdown beim Klick auf `X` testen und Release `v2.4.0` veröffentlichen.
+- **Aktuelle Programmversion:** **`2.4.0`** (veröffentlicht als GitHub-Release **`v2.4.0`** inkl. beider Windows-EXEs, Tag auf Commit `9d166d8`)
+- **Aktueller Entwicklungsstand:** **`v2.4.0` vollständig abgeschlossen, getestet (`34/34`), Shutdown-smoke-getestet (`0` Restprozesse, `0` Log-Fehler) und auf GitHub Releases veröffentlicht.**
+- **Letzte Aktualisierung:** `2026-12-27T20:34+01:00`
+- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.4.0`.
 
 ---
 
@@ -25,14 +25,14 @@
 | **Statistiken & Rating-Zeiträume** | `[x] DONE` | Rapid/Blitz/Bullet getrennt, 7 gleitende Filter (`24h`/`48h`/`7T`/`1M`/`6M`/`1J`/`Alle` — doppeltes `Heute` entfernt), echte Zeitachse mit Uhrzeiten & Deltas |
 | **CP-/ACPL-Anzeige & Erklärungen** | `[x] DONE` | Gewichteter ACPL konsequent in `CP` (mit Bauernwert-Einordnung & Tooltips), klar getrennt von Genauigkeit (`%`) |
 | **Kompakte Eröffnungen** | `[x] DONE` | Top 8 tatsächlich gespielte Eröffnungen, Tabs (`Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit ★), Theorie-Regal einklappbar |
-| **Vollständiges Schließen über `X`** | `[~] IN_PROGRESS` | Code umgesetzt (`minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `taskkill /T /F`, WAL-Checkpoint); EXE-Shutdown-Test folgt |
+| **Vollständiges Schließen über `X`** | `[x] DONE` | `minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard, `taskkill /T /F`, `WAL = 0`, `0` Restprozesse |
 | **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
-| **Release v2.4.0 (EXE + GitHub-Release)** | `[~] IN_PROGRESS` | Tests (`34/34`), Lint, Typecheck & Build grün; `dist:win`, Shutdown-Smoke-Test & Release-Upload folgen |
+| **Release v2.4.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`110.935.220` B), Portable (`100.449.898` B), Shutdown-Smoke-Test bestanden, Release `v2.4.0` online |
 
 ---
 
 ## Aktuelle Aufgabe
-- **`APP-001`–`APP-003` & `REL-005` (`[~] IN_PROGRESS`)**: `v2.4.0` committen, Windows-Installer & Portable EXE bauen, vollständigen Prozess-Shutdown inkl. Stockfish-Cleanup & DB-Erhalt smoke-testen und GitHub-Release `v2.4.0` veröffentlichen.
+- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`APP-001`–`APP-003` & `REL-005`** (`[x] DONE`) — **`v2.4.0`** gebaut, Shutdown-smoke-getestet und auf GitHub Releases veröffentlicht.
 
 ---
 
@@ -44,13 +44,14 @@
 ---
 
 ## Letzter sicherer Fortschritt
-- **Release-Commit / Tag:** `v2.3.0` → **`0c0e5bd`**
-- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.3.0
-  - Installer (`110.932.972` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.3.0/SIGMA-ANALYSE.Setup.2.3.0.exe
-  - Portable (`100.445.793` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.3.0/SIGMA-ANALYSE-Portable-2.3.0.exe
-- **Verifizierter Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf Kopie der echten DB):**
-  - `schema_version = 5`, `sigma-analysis.db` + `.legacy-backup` + `logs\sigma-analyse.log` erzeugt
-  - Alle Tabellen vorhanden (`import_archives`, `import_errors`, `import_state`, `feedback_reports`, `notifications`)
-  - `877 / 877` Partien mit `opponent_name`-Index, `4.167` Trainingskarten, `39` Detailanalysen erhalten
-  - Einstellungen migriert: `{"threads":1,"hashMb":128,"cpuLimit":10,"profile":"balanced","importMode":"all"}`
+- **Release-Commit / Tag:** `v2.4.0` → **`9d166d8`** (Feature-Commit: `d308fd1` + Shutdown-Teardown-Fix: `9d166d8`)
+- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.4.0
+  - Installer (`110.935.220` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE.Setup.2.4.0.exe
+  - Portable (`100.449.898` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE-Portable-2.4.0.exe
+- **Verifizierter Shutdown-Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf Kopie der echten DB):**
+  - PE-Versionen: Setup `2.4.0`, Portable `2.4.0`, Unpacked `2.4.0.0`
+  - Während Laufzeit: `4` eigene `SIGMA-ANALYSE.exe`-Prozesse; nach `CloseMainWindow()` (`WM_CLOSE` = `X`): `Exited=True`, `ExitCode=0`, **`0` verbleibende eigene Prozesse**, **`0` verbleibende Stockfish-Prozesse**
+  - `WAL size after exit: 0`, `close_behavior_v240: "1"`, `minimizeToTray: false`, `1 Thread / 128 MB / 10 % CPU / importMode: "all"`
+  - `877 / 877` Partien, `41` Analysen, `4.167` Trainingskarten vollständig erhalten
+  - Log (`logs/sigma-analyse.log`): `[INFO] [startup]` & `[INFO] [shutdown] ... (window_close_x)`, **`0` Fehler / `0` Unhandled Rejections**
 - **Live-Benchmark (`withoutmax`, temporäre DB):** `877/877` Partien in `34,7 s`, `12/12` Archive fertig, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB; 2. Lauf: `0` neu / `687` übersprungen (`2026/12` HTTP `304`), `0` Duplikate.

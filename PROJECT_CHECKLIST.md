@@ -16,9 +16,9 @@
 - [x] `DONE` **DOC-004**: Screenshot-Verzeichnis (`docs/screenshots/README.md`) angelegt (ohne erfundene Bilder).
 
 ## Vollständiges Schließen (`APP-*` — v2.4.0)
-- [~] `IN_PROGRESS` **APP-001**: Schließen über `X` vollständig implementieren (`minimizeToTray: false` Standard + einmalige Migration `close_behavior_v240`, `performCleanShutdown`, `process.exit(0)`-Sicherheitsnetz; Tray-Option „Programm vollständig beenden“). Code & Unit-Test fertig, EXE-Test folgt.
-- [~] `IN_PROGRESS` **APP-002**: Hintergrundprozesse, Timer, Import & SQLite (`wal_checkpoint(TRUNCATE)`) beim Beenden sauber stoppen und speichern. Code fertig, EXE-Test folgt.
-- [~] `IN_PROGRESS` **APP-003**: Keine verbleibenden Stockfish-Prozesse (`quit` + Stdio-Destroy + `taskkill /PID ... /T /F` auf Windows). Code fertig, EXE-Test folgt.
+- [x] `DONE` **APP-001**: Schließen über `X` vollständig implementieren (`minimizeToTray: false` Standard + einmalige Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard gegen Teardown-Race, `process.exit(0)`-Sicherheitsnetz; Tray-Option „Programm vollständig beenden“). Smoke-getestet: `ExitCode=0`, `0` Restprozesse.
+- [x] `DONE` **APP-002**: Hintergrundprozesse, Timer, Import & SQLite (`wal_checkpoint(TRUNCATE)`) beim Beenden sauber stoppen und speichern. Smoke-getestet: `WAL = 0`, `0` Log-Fehler, `877/41/4167` erhalten.
+- [x] `DONE` **APP-003**: Keine verbleibenden Stockfish-Prozesse (`quit` + Stdio-Destroy + `taskkill /PID ... /T /F` auf Windows). Smoke-getestet: `0` verbleibende Stockfish-Prozesse.
 
 ## Architektur & Datenspeicherung (`DB-*`)
 - [x] `DONE` **DB-001**: Local-First Desktop-Architektur (Electron 40 + React 19 + Vite + `node:sqlite`).
@@ -106,4 +106,9 @@
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** gepusht (`6e6101c`).
 - [x] `DONE` **REL-003**: GitHub-Release **`v2.2.0`** veröffentlicht.
 - [x] `DONE` **REL-004**: GitHub-Release **`v2.3.0`** veröffentlicht (`0c0e5bd`).
-- [~] `IN_PROGRESS` **REL-005**: **`v2.4.0`** committen, Windows-EXEs bauen, Shutdown-Smoke-Test ausführen, Git-Tag `v2.4.0` setzen & als GitHub-Release veröffentlichen.
+- [x] `DONE` **REL-005**: **`v2.4.0`** committen, Windows-EXEs bauen, Shutdown-Smoke-Test ausführen, Git-Tag `v2.4.0` setzen & als GitHub-Release veröffentlichen.
+  - [x] Commits & Push auf `origin/main` (`d308fd1`, Teardown-Race-Fix `9d166d8`)
+  - [x] `npm.cmd run dist:win` (`Setup 2.4.0.exe` `110.935.220` B, `Portable-2.4.0.exe` `100.449.898` B)
+  - [x] Isolierter Shutdown-Smoke-Test (`CloseMainWindow()` → `ExitCode=0`, `0` Restprozesse, `WAL = 0`, `0` Log-Fehler, `877` Partien / `41` Analysen / `4.167` Karten, `minimizeToTray: false`)
+  - [x] Git-Tag `v2.4.0` gepusht (`9d166d8`)
+  - [x] GitHub-Release `v2.4.0` inkl. beider EXEs veröffentlicht & via `gh release view v2.4.0` verifiziert

@@ -13,21 +13,21 @@
   - **Tests**: `tests/v220Features.test.ts` aktualisiert, `tests/v240Polish.test.ts` hinzugefügt.
 
 ## 2. Wo wurde aufgehört?
-- **Code, Version (`2.4.0`), `CHANGELOG.md`, Projektgedächtnis, `typecheck`, `lint`, `test` (`34/34`) und `build` sind fertig.**
-- **Offen:** Source-Commit + Push, `npm.cmd run dist:win`, realer Shutdown-Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie), Git-Tag `v2.4.0`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
+- **Alle Aufgaben bis einschließlich `APP-001`–`APP-003` und `REL-005` sind abgeschlossen (`[x] DONE`).**
+- Veröffentlichtes Release: **`v2.4.0`** (Tag auf `9d166d8`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.4.0
+  - `SIGMA-ANALYSE.Setup.2.4.0.exe` (`110.935.220` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE.Setup.2.4.0.exe
+  - `SIGMA-ANALYSE-Portable-2.4.0.exe` (`100.449.898` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE-Portable-2.4.0.exe
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
-- `npm.cmd test` → `8/8` Dateien, **`34/34` Tests bestanden** (`5,70 s`)
-- `npm.cmd run build` → Exit 0 (`dist-renderer` + `dist-electron`)
+- `npm.cmd test` → `8/8` Dateien, **`34/34` Tests bestanden**
+- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.4.0`, Portable `2.4.0`, Unpacked `2.4.0.0`, Commit `9d166d8`)
+- Shutdown-Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie): `4` Prozesse während Laufzeit → `CloseMainWindow()` → `Exited=True`, `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`, `close_behavior_v240 = "1"`, `minimizeToTray = false`, `877/41/4167` erhalten, **`0` Log-Fehler**.
+- `gh release view v2.4.0` → beide `.exe`-Assets verifiziert.
 
 ## 4. Nächster konkreter Arbeitsschritt
-1. Alle Änderungen committen & auf `origin/main` pushen.
-2. `npm.cmd run dist:win` ausführen (`Setup 2.4.0.exe` + `Portable-2.4.0.exe`).
-3. Isolierten Shutdown-Smoke-Test auf DB-Kopie ausführen (`CloseMainWindow()` → `$p.HasExited -eq $true`, **0** verbleibende eigene Prozesse/Stockfish-Prozesse, `minimizeToTray: false`, DB & Log intakt).
-4. Git-Tag `v2.4.0` setzen & pushen, GitHub-Release `v2.4.0` mit beiden EXEs veröffentlichen und via `gh release view v2.4.0` verifizieren.
-5. `APP-001`–`APP-003` & `REL-005` auf `[x] DONE` setzen und finalen Checkpoint committen & pushen.
+- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.4.0`.
 
 ## 6. Umgebungshinweise
 - Windows, **PowerShell 5.1** (`npm.cmd`/`npx.cmd`, `;` statt `&&`).
