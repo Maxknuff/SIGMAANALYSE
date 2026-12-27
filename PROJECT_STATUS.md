@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.2.0`** (Quellcode committet & gepusht als `6e6101c`; letztes veröffentlichtes GitHub-Release mit EXE noch `v2.1.0` / `cb4a1cd`)
-- **Aktueller Entwicklungsstand:** `v2.2.0` Quellcode fertig & verifiziert (`typecheck`, `lint`, `27/27` Tests, Produktionsbuild grün). **Windows-EXEs v2.2.0** (`npm.cmd run dist:win`) laufen gerade im Hintergrund bzw. warten auf Smoke-Test & GitHub-Release-Upload.
-- **Letzte Aktualisierung:** `2026-12-27T19:13+01:00`
-- **Aktuell bearbeiteter Bereich:** `REL-003` (Windows-Build v2.2.0, Smoke-Test, Git-Tag `v2.2.0`, GitHub-Release mit beiden `.exe`-Dateien) & `DOC-001` (dauerhaftes Projektgedächtnis).
+- **Aktuelle Programmversion:** **`2.2.0`** (veröffentlicht als GitHub-Release **`v2.2.0`** inkl. beider Windows-EXEs, Tag auf Commit `6e6101c`)
+- **Aktueller Entwicklungsstand:** **`v2.2.0` vollständig abgeschlossen, getestet, smoke-getestet und auf GitHub Releases veröffentlicht.**
+- **Letzte Aktualisierung:** `2026-12-27T19:16+01:00`
+- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag kann sauber vom Stand `v2.2.0` starten.
 
 ---
 
@@ -27,51 +27,37 @@
 | **Analyse teilen (HTML / PGN / PDF)** | `[x] DONE` | Datenschutzfreundlicher Einzelpartie-Export (offline SVG-Brett, annotiertes PGN, PDF) |
 | **Eröffnungen & Training** | `[x] DONE` | Gecachte Eröffnungsdetails (`23 ms`) mit interaktivem Beispielbrett; paginiertes Training (`6,7 ms`, 2.340+ Karten) |
 | **Dauerhaftes Projektgedächtnis** | `[x] DONE` | `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md` angelegt |
-| **Release v2.2.0 (EXE + GitHub-Release)** | `[~] IN_PROGRESS` | Build (`task-656`) läuft; danach Smoke-Test, Git-Tag `v2.2.0`, Upload beider EXEs auf GitHub Releases |
+| **Release v2.2.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`105,78 MB`), Portable (`95,78 MB`), Smoke-Test bestanden, Release `v2.2.0` online |
 
 ---
 
 ## Aktuelle Aufgabe
-- **ID:** `REL-003` — Windows-Installer & Portable EXE für `v2.2.0` bauen, smoke-testen und als GitHub-Release `v2.2.0` veröffentlichen.
-- **Status:** `[~] IN_PROGRESS`
-- **Bereits erledigt:**
-  - `v2.2.0`-Quellcode vollständig implementiert, geprüft (`tsc`, `eslint`, `vitest` 27/27, `vite build`, `build:electron`) und als Commit `6e6101c` auf `origin/main` gepusht.
-  - `CHANGELOG.md` und `PROJECT_PLAN.md` aktualisiert.
-  - Live-Check gegen Chess.com-API für `withoutmax`: **`877` Partien** (`873` Standard + `4` Varianten über 12 Monatsarchive).
-  - Projektgedächtnis-Dateien (`PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md`) angelegt.
-- **Gerade aktiv:** Hintergrundbuild `npm.cmd run dist:win` (`release\SIGMA-ANALYSE Setup 2.2.0.exe` + `release\SIGMA-ANALYSE-Portable-2.2.0.exe`).
-- **Was fehlt noch:**
-  1. Abschluss von `npm.cmd run dist:win` abwarten (oder falls abgebrochen: neu ausführen).
-  2. Isolierten Smoke-Test der gebauten `release\win-unpacked\SIGMA-ANALYSE.exe` auf einer Kopie der echten DB ausführen (`schema_version = 4`, `.pre-v4.bak`, `502` Altpartien, `2.340` Trainingskarten, `notifications`-Tabelle).
-  3. PE-Version prüfen (`2.2.0`).
-  4. Git-Tag `v2.2.0` auf den aktuellen Commit setzen & pushen.
-  5. `gh release create v2.2.0 "release\SIGMA-ANALYSE Setup 2.2.0.exe" "release\SIGMA-ANALYSE-Portable-2.2.0.exe" --repo Maxknuff/SIGMAANALYSE --title "SIGMA-ANALYSE v2.2.0" --notes-file CHANGELOG.md`.
-  6. Upload & Download-URLs via `gh release view v2.2.0` verifizieren.
-  7. `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md` (`REL-003` -> `[x] DONE`) und `AGENT_HANDOFF.md` abschließend aktualisieren & committen/pushen.
+- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`REL-003`** (`[x] DONE`) — Windows-Installer & Portable EXE `v2.2.0` gebaut, smoke-getestet und auf GitHub Releases veröffentlicht.
 
 ---
 
 ## Offene Probleme & Hinweise
-- **Alte laufende Portable-EXE:** Beim früheren Audit lief noch `SIGMA-ANALYSE-Portable-2.0.0.exe` (Commit `a1413cd`, `4 Threads / 1024 MB`, > 5.755 s CPU-Zeit). Der Nutzer sollte sie vor dem Start von `v2.2.0` über den System-Tray beenden.
-- **Hinweis Vite-Chunk-Größe:** `dist-renderer/assets/index-*.js` ist ca. `785 kB` (gzip `234 kB`) — funktional unkritisch, nur Hinweis beim Build.
+- **Alte laufende Portable-EXE:** Beim Smoke-Test lief noch `SIGMA-ANALYSE-Portable-2.0.0.exe` (Commit `a1413cd`, `4 Threads / 1024 MB`, > 5.755 s CPU-Zeit). Der Nutzer sollte sie über den System-Tray beenden und danach **`v2.2.0`** starten.
+- **Hinweis Vite-Chunk-Größe:** `dist-renderer/assets/index-*.js` liegt bei ~`785 kB` (gzip `234 kB`) — funktional unkritisch.
 - **Keine fehlgeschlagenen Tests** (`6/6` Testdateien, `27/27` Tests grün).
 
 ---
 
 ## Letzter sicherer Fortschritt
-- **Commit auf `origin/main`:** `6e6101c` (`feat: v2.2.0 - unlimited Chess.com import (9-game blocks), Top-10 analysis, timeframe stats, collapsible sidebar, opponent search, notifications & share export`)
-- **Letztes verifiziertes GitHub-Release mit EXEs:** **`v2.1.0`** (`cb4a1cd`) — https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.1.0
-- **Letzte verifizierte Testläufe:**
-  - `npm.cmd run typecheck` → Exit 0
-  - `npm.cmd run lint` → Exit 0
-  - `npm.cmd test` → `6/6` Dateien, `27/27` Tests bestanden (`5,10 s`)
-  - `npm.cmd run build` → Exit 0
+- **Release-Commit / Tag:** `v2.2.0` → **`6e6101c`**
+- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.2.0
+  - Installer (`110.921.776` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.2.0/SIGMA-ANALYSE.Setup.2.2.0.exe
+  - Portable (`100.435.352` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.2.0/SIGMA-ANALYSE-Portable-2.2.0.exe
+- **Verifizierter Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie):**
+  - `schema_version = 4`, `sigma-analysis.db` + `.legacy-backup` erzeugt, `notifications`-Tabelle vorhanden
+  - `504 / 504` Partien mit `opponent_name`-Index, `2.462` Trainingskarten, `31` Detailanalysen erhalten
+  - Einstellungen migriert: `{"threads":1,"hashMb":128,"cpuLimit":10,"profile":"balanced"}`
+- **Verifizierte Tests:** `typecheck` (0 Fehler), `lint` (0 Fehler), `vitest` (`6/6`, `27/27`), `dist:win` (Exit 0).
 
 ---
 
 ## Nächste Schritte (für jede neue Sitzung)
-1. Prüfe `Get-ChildItem release -Filter "*2.2.0*.exe"` und `git status -s`.
-2. Falls die beiden `2.2.0`-EXEs noch nicht fertig gebaut sind, starte `npm.cmd run dist:win`.
-3. Führe den isolierten Smoke-Test auf einer Temp-Kopie von `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` (bzw. `sigma-analysis.db`) aus.
-4. Erstelle & pushe Tag `v2.2.0` und veröffentliche das GitHub-Release `v2.2.0` mit beiden `.exe`-Assets.
-5. Setze `REL-003` in `PROJECT_CHECKLIST.md` auf `[x] DONE` und aktualisiere `PROJECT_STATUS.md` + `AGENT_HANDOFF.md`, dann committen & pushen.
+1. Bei einem neuen Auftrag zuerst `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md` & `DECISIONS.md` lesen.
+2. `git status -s` prüfen und mit realem Quellcode abgleichen.
+3. Optional für zukünftige Releases: Vite `manualChunks` aufteilen, um den `>500 kB`-Hinweis zu entfernen.
+4. Bei jeder veröffentlichten Änderung: Version in `package.json` erhöhen, `CHANGELOG.md` ergänzen, `dist:win` bauen, smoke-testen und neues GitHub-Release inkl. `.exe` erstellen.

@@ -71,5 +71,5 @@
 - [x] Version erhöht: **`2.1.0` → `2.2.0`**.
 - [x] `CHANGELOG.md` aktualisiert.
 - [x] TypeScript, ESLint, Tests (`6/6` Dateien, `27/27` Tests) & Produktionsbuild bestanden.
-- [ ] Windows-Installer & portable EXE gebaut und smoke-getestet.
-- [ ] Commit gepusht, Git-Tag `v2.2.0`, GitHub-Release **`v2.2.0`** inkl. beider EXEs veröffentlicht & verifiziert.
+- [x] Windows-Installer & portable EXE gebaut und smoke-getestet (`Setup 2.2.0.exe` `105,78 MB`, `Portable-2.2.0.exe` `95,78 MB`).
+- [x] Commit gepusht (`6e6101c`), Git-Tag `v2.2.0`, GitHub-Release **`v2.2.0`** inkl. beider EXEs veröffentlicht & verifiziert.

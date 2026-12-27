@@ -87,10 +87,10 @@
 - [x] `DONE` **TEST-003**: Unit- & Integrationstests (`npm.cmd test`) — `6/6` Dateien, `27/27` Tests bestanden.
 - [x] `DONE` **REL-001**: GitHub-Release **`v2.1.0`** inkl. `SIGMA-ANALYSE.Setup.2.1.0.exe` & `SIGMA-ANALYSE-Portable-2.1.0.exe` veröffentlicht.
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** committet & auf `origin/main` gepusht (`6e6101c`).
-- [~] `IN_PROGRESS` **REL-003**: Windows-EXEs **`v2.2.0`** bauen, smoke-testen, Git-Tag `v2.2.0` setzen & als GitHub-Release veröffentlichen.
+- [x] `DONE` **REL-003**: Windows-EXEs **`v2.2.0`** bauen, smoke-testen, Git-Tag `v2.2.0` setzen & als GitHub-Release veröffentlichen.
   - [x] `npm.cmd run build` erfolgreich (`v2.2.0`)
-  - [~] `npm.cmd run dist:win` läuft (`task-656`)
-  - [ ] Isolierter EXE-Smoke-Test mit Kopie der realen DB (`schema_version = 4`, `.pre-v4.bak`)
-  - [ ] PE-Versionen (`2.2.0`) geprüft
-  - [ ] Git-Tag `v2.2.0` gepusht
-  - [ ] GitHub-Release `v2.2.0` mit beiden `.exe`-Assets veröffentlicht & via `gh release view v2.2.0` verifiziert
+  - [x] `npm.cmd run dist:win` erfolgreich (`Setup 2.2.0.exe` `110.921.776` B, `Portable-2.2.0.exe` `100.435.352` B)
+  - [x] Isolierter EXE-Smoke-Test mit Kopie der realen DB (`schema_version = 4`, `.legacy-backup`, `504/504` Gegner-Index, `2.462` Karten, `31` Detailanalysen, `1 Thread / 128 MB / 10 % CPU`)
+  - [x] PE-Versionen (`2.2.0`) geprüft (`Setup 2.2.0`, `Portable 2.2.0`, `Unpacked 2.2.0.0`)
+  - [x] Git-Tag `v2.2.0` gepusht (`6e6101c`)
+  - [x] GitHub-Release `v2.2.0` mit beiden `.exe`-Assets veröffentlicht & via `gh release view v2.2.0` verifiziert

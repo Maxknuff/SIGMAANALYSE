@@ -15,36 +15,28 @@
   - Dauerhaftes Projektgedächtnis angelegt (`PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md`).
 
 ## 2. Wo wurde aufgehört?
-- **Offene Aufgabe:** `REL-003` (`IN_PROGRESS`).
-- Der Quellcode-Commit `6e6101c` ist bereits auf `origin/main` gepusht.
-- Ein Hintergrundbefehl `npm.cmd run dist:win` (`task-656`) baut gerade:
-  - `release\SIGMA-ANALYSE Setup 2.2.0.exe`
-  - `release\SIGMA-ANALYSE-Portable-2.2.0.exe`
-- **Achtung:** Die vier neuen Projektgedächtnis-Dateien (`PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md`) sind noch nicht committet (sollen zusammen mit dem Abschluss von `REL-003` committet & gepusht werden).
+- **Alle Aufgaben bis einschließlich `REL-003` sind abgeschlossen (`[x] DONE`).**
+- Veröffentlichtes Release: **`v2.2.0`** (Tag auf `6e6101c`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.2.0
+  - `SIGMA-ANALYSE.Setup.2.2.0.exe` (`110.921.776` B)
+  - `SIGMA-ANALYSE-Portable-2.2.0.exe` (`100.435.352` B)
+- **Keine uncommitteten Änderungen nach diesem Checkpoint.**
 
 ## 3. Zuletzt bearbeitete Dateien
-- **v2.2.0 (bereits in `6e6101c`):** `CHANGELOG.md`, `PROJECT_PLAN.md`, `package.json`, `electron/backgroundWorker.ts`, `electron/chesscomClient.ts`, `electron/database.ts`, `electron/main.ts`, `electron/preload.ts`, `src/App.tsx`, `src/components/layout/DesktopShell.tsx`, `src/components/onboarding/DesktopOnboarding.tsx`, `src/components/providers/DesktopProvider.tsx`, `src/components/share/ShareAnalysisDialog.tsx`, `src/lib/share/exportGameShare.ts`, `src/lib/stats/analytics.ts`, `src/pages/DashboardPage.tsx`, `src/pages/GameDetailPage.tsx`, `src/pages/QueuePage.tsx`, `src/pages/SettingsPage.tsx`, `src/pages/StatisticsPage.tsx`, `src/types/chess.ts`, `src/types/ipc.ts`, `tests/v220Features.test.ts`.
-- **Projektgedächtnis (neu, noch uncommittet):** `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md`.
+- **v2.2.0 Release-Commit `6e6101c`:** siehe `CHANGELOG.md` & `PROJECT_CHECKLIST.md`.
+- **Projektgedächtnis:** `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md`, `PROJECT_PLAN.md`.
 
-## 4. Ausgeführte vs. fehlende Tests
-- **Bereits bestanden:**
-  - `npm.cmd run typecheck` → Exit 0
-  - `npm.cmd run lint` → Exit 0
-  - `npm.cmd test` → `6/6` Testdateien, **`27/27` Tests bestanden** (`5,10 s`)
-  - `npm.cmd run build` → Exit 0
-  - Live-API-Check `withoutmax` → `877` Partien (`873` Standard, `4` Varianten)
-- **Fehlt noch (für `REL-003`):**
-  - Fertigstellung von `release\SIGMA-ANALYSE Setup 2.2.0.exe` & `release\SIGMA-ANALYSE-Portable-2.2.0.exe` prüfen.
-  - Smoke-Test der gebauten `release\win-unpacked\SIGMA-ANALYSE.exe` mit isolierter `--user-data-dir`-Kopie der echten AppData-DB (`schema_version = 4`, `.pre-v4.bak`, `502` Altpartien, `2.340` Trainingskarten, `notifications`-Tabelle).
-  - PE-Versionsprüfung (`2.2.0`).
-  - Git-Tag `v2.2.0` + GitHub-Release `v2.2.0` mit beiden `.exe`-Dateien hochladen & mit `gh release view v2.2.0` verifizieren.
+## 4. Ausgeführte Tests (alle bestanden!)
+- `npm.cmd run typecheck` → Exit 0
+- `npm.cmd run lint` → Exit 0
+- `npm.cmd test` → `6/6` Testdateien, **`27/27` Tests bestanden** (`5,10 s`)
+- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.2.0`, Portable `2.2.0`, Unpacked `2.2.0.0`)
+- Isolierter Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie): `schema_version = 4`, `.legacy-backup` vorhanden, `notifications`-Tabelle vorhanden, `504/504` Partien mit `opponent_name`, `2.462` Trainingskarten, `31` Detailanalysen erhalten, Einstellungen auf `1 Thread / 128 MB / 10 % CPU` migriert.
+- Live-API-Check `withoutmax` → **`877` Partien** (`873` Standard, `4` Varianten über 12 Monatsarchive).
+- `gh release view v2.2.0` → beide `.exe`-Assets verifiziert.
 
 ## 5. Nächster konkreter Arbeitsschritt
-1. `git status -s` und `Get-ChildItem release -Filter "*2.2.0*.exe"` ausführen.
-2. Wenn die EXEs fehlen, `npm.cmd run dist:win` laufen lassen.
-3. Isolierten Smoke-Test durchführen (niemals echte `%APPDATA%\SIGMA-ANALYSE\` verändern!).
-4. Tag `v2.2.0` auf `6e6101c` erstellen, pushen, Release mit beiden EXEs via `gh release create v2.2.0` veröffentlichen.
-5. `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md` (`REL-003` → `[x] DONE`), `AGENT_HANDOFF.md` aktualisieren, committen und auf `origin/main` pushen.
+- Keiner offen! Bei der nächsten Anfrage zuerst `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md` & `DECISIONS.md` lesen und `git status` prüfen.
+- Hinweis für den Nutzer: Die ggf. noch laufende alte `SIGMA-ANALYSE-Portable-2.0.0.exe` über den System-Tray beenden und danach **`v2.2.0`** starten.
 
 ## 6. Umgebungshinweise
 - OS: Windows, Shell: **PowerShell 5.1** (immer `npm.cmd`/`npx.cmd`, `;` statt `&&`).
