@@ -48,12 +48,8 @@ export const QueuePage: React.FC = () => {
     st?.activePhase === 1
       ? 'Priorität 1: Allerneueste Partie (Detailanalyse)'
       : st?.activePhase === 2
-      ? 'Priorität 2: Top 5 neueste Partien (Detailanalyse)'
-      : st?.activePhase === 3
-      ? 'Priorität 3: Letzte 50 Partien (Detailanalyse)'
-      : st?.activePhase === 4
-      ? 'Priorität 4: Ältere Partien (Kompakte Schnellbewertung)'
-      : 'Bereit';
+      ? 'Priorität 2: Übrige 9 der Top 10 (Detailanalyse)'
+      : 'Bereit — Top 10 aktuell';
 
   return (
     <div className="space-y-6">
@@ -61,32 +57,21 @@ export const QueuePage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Analysewarteschlange</h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Rollierendes 50/450-System: P1 Neueste → P2 Top 5 → P3 Letzte 50 (Detail) → P4 Ältere (Kompakt) · CPU-begrenzt in <code>sigma-analysis.db</code>.
+            Fokus auf die <strong>10 neuesten Partien</strong> (P1 Neueste → P2 Restliche 9). Ältere Partien bleiben für Statistiken erhalten & können manuell detailliert analysiert werden.
           </p>
         </div>
         <div className="flex flex-wrap gap-2 text-xs">
           <button
             type="button"
             onClick={async () => {
-              const added = await window.sigmaApi?.enqueuePendingBackfill(settings.backfillLimit);
+              const added = await window.sigmaApi?.enqueuePendingBackfill();
               await refreshQueueEntries(40, 0);
-              pushToast(`${added ?? 0} neue Schnell-Analyse-Job(s) eingereiht (Duplikate übersprungen).`, 'info');
+              pushToast(`${added ?? 0} Top-10-Job(s) eingereiht (Duplikate übersprungen).`, 'info');
             }}
             className="glass-pill inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 font-semibold"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Schnell-Durchgang prüfen
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              const added = await window.sigmaApi?.enqueueDeepPass(25);
-              await refreshQueueEntries(40, 0);
-              pushToast(`${added ?? 0} vertiefende Analyse-Job(s) in Phase 3 eingereiht.`, 'info');
-            }}
-            className="glass-pill inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 font-semibold"
-          >
-            Vertiefende Analyse (+25)
+            Top 10 prüfen
           </button>
         </div>
       </div>
@@ -98,7 +83,7 @@ export const QueuePage: React.FC = () => {
           <div className="mt-1 text-2xl font-bold">{st?.importedCount ?? 0}</div>
         </div>
         <div className="glass-panel rounded-3xl p-4">
-          <div className="text-[11px] text-[var(--text-secondary)]">Detailanalysen (Top 50)</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Detailanalysen gesamt</div>
           <div className="mt-1 text-2xl font-bold text-sky-600">{st?.detailedDoneCount ?? 0}</div>
         </div>
         <div className="glass-panel rounded-3xl p-4">

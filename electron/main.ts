@@ -8,6 +8,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  Notification,
   powerMonitor,
   shell,
   Tray,
@@ -62,11 +63,7 @@ function updateTrayMenu(status?: BackgroundQueueStatus): void {
     st?.activePhase === 1
       ? 'P1 (Neueste)'
       : st?.activePhase === 2
-      ? 'P2 (Top 5)'
-      : st?.activePhase === 3
-      ? 'P3 (Top 50 Detail)'
-      : st?.activePhase === 4
-      ? 'P4 (Kompakt)'
+      ? 'P2 (Top 10)'
       : '';
   const statusLabel = st
     ? st.currentGameId
@@ -409,7 +406,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('chesscom:connect', async (_e, username: string, backfillLimit?: number) => {
     const record = await syncProfile(db, username);
     const settings = db.getSettings();
-    const limit = backfillLimit ?? settings.backfillLimit ?? 500;
+    const limit = typeof backfillLimit === 'number' && backfillLimit > 0 ? backfillLimit : 0; // 0 = ALL games!
     db.saveSettings({
       ...settings,
       username: record.username.toLowerCase(),
@@ -420,21 +417,33 @@ function registerIpcHandlers(): void {
     const ctrl = new AbortController();
     activeImportAbort = ctrl;
     try {
-      await importChessComArchiveGames({
+      const res = await importChessComArchiveGames({
         db,
         username: record.username,
-        mode: 'backfill',
+        mode: limit > 0 ? 'backfill' : 'all',
         limit,
         signal: ctrl.signal,
         onProgress: (p) => broadcast('event:importProgress', p),
       });
+      if (!res.cancelled && limit === 0) {
+        db.setKv('last_full_archive_sync_at', Date.now());
+        db.setKv('new_games_since_full_sync', 0);
+      }
+      db.addNotification({
+        id: `connect:${Date.now()}:${res.imported}`,
+        kind: 'import',
+        title: `Vollimport fertig (${res.imported} Partien)`,
+        body: `Profil ${record.username} verbunden. Die neuesten 10 Partien werden detailliert analysiert.`,
+        createdAt: Date.now(),
+      });
+      broadcast('event:notificationsChanged');
     } finally {
       if (activeImportAbort === ctrl) activeImportAbort = null;
     }
 
     db.setKv('last_chesscom_sync_at', Date.now());
-    // Phase 1 (newest 5 quick) -> Phase 2 (remaining up to 500 quick)
-    queueManager.enqueuePendingBackfill(limit);
+    // Queue ONLY newest 10 games for detailed analysis!
+    queueManager.enqueuePendingBackfill();
     queueManager.startAutoWatchTimer();
     broadcast('event:dataChanged', 'games');
     return record;
@@ -527,7 +536,32 @@ function registerIpcHandlers(): void {
     const u = username ?? db.getSettings().username;
     return u ? db.getGames(u) : [];
   });
+  ipcMain.handle('db:searchGames', (_e, query: string, limit?: number) => {
+    const u = db.getSettings().username;
+    return u ? db.searchGames(u, query, limit ?? 15) : [];
+  });
   ipcMain.handle('db:getGameById', (_e, id: string) => db.getGameById(id));
+  ipcMain.handle('db:disconnectProfile', () => {
+    queueManager.pause();
+    const prev = db.getSettings();
+    db.saveSettings({ ...prev, username: '' });
+    broadcast('event:dataChanged', 'clear');
+  });
+
+  // Notifications
+  ipcMain.handle('notifications:get', (_e, limit?: number) => db.getNotifications(limit ?? 50));
+  ipcMain.handle('notifications:markRead', (_e, id: string) => {
+    db.markNotificationRead(id);
+    broadcast('event:notificationsChanged');
+  });
+  ipcMain.handle('notifications:markAllRead', () => {
+    db.markAllNotificationsRead();
+    broadcast('event:notificationsChanged');
+  });
+  ipcMain.handle('notifications:delete', (_e, id: string) => {
+    db.deleteNotification(id);
+    broadcast('event:notificationsChanged');
+  });
   ipcMain.handle('db:deleteGame', (_e, id: string) => {
     db.deleteGame(id);
     broadcast('event:dataChanged', 'games');
@@ -720,6 +754,57 @@ function registerIpcHandlers(): void {
       return { ok: false, error: err instanceof Error ? err.message : 'PGN-Export fehlgeschlagen.' };
     }
   });
+
+  ipcMain.handle('backup:html', async (_e, html: string, defaultName: string) => {
+    const res = await dialog.showSaveDialog({
+      title: 'Interaktive HTML-Analyse speichern',
+      defaultPath: defaultName || 'sigma-analyse-partie.html',
+      filters: [{ name: 'Interaktive HTML-Datei', extensions: ['html'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      fs.writeFileSync(res.filePath, html, 'utf8');
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'HTML-Export fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('backup:pdf', async (_e, html: string, defaultName: string) => {
+    const res = await dialog.showSaveDialog({
+      title: 'PDF-Analysebericht speichern',
+      defaultPath: defaultName || 'sigma-analyse-partie.pdf',
+      filters: [{ name: 'PDF-Dokument', extensions: ['pdf'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    const tmpHtml = path.join(os.tmpdir(), `sigma-pdf-${Date.now()}.html`);
+    let win: BrowserWindow | null = null;
+    try {
+      fs.writeFileSync(tmpHtml, html, 'utf8');
+      win = new BrowserWindow({
+        show: false,
+        width: 1024,
+        height: 768,
+        webPreferences: { sandbox: true, contextIsolation: true },
+      });
+      await win.loadFile(tmpHtml);
+      const pdfBuf = await win.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+      });
+      fs.writeFileSync(res.filePath, pdfBuf);
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'PDF-Export fehlgeschlagen.' };
+    } finally {
+      if (win && !win.isDestroyed()) win.destroy();
+      try {
+        if (fs.existsSync(tmpHtml)) fs.unlinkSync(tmpHtml);
+      } catch {
+        // ignore
+      }
+    }
+  });
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -749,6 +834,28 @@ if (!gotLock) {
       },
       onImportProgress: (p) => broadcast('event:importProgress', p),
       onDataChanged: (reason) => broadcast('event:dataChanged', reason),
+      onNotification: (n, showNative) => {
+        broadcast('event:notificationsChanged');
+        if (showNative && Notification.isSupported()) {
+          try {
+            const toast = new Notification({ title: n.title, body: n.body });
+            toast.on('click', () => {
+              if (!mainWindow) createWindow();
+              mainWindow?.show();
+              mainWindow?.focus();
+              if (n.gameId) {
+                broadcast(
+                  'event:navigate',
+                  `/games/${encodeURIComponent(n.gameId)}${typeof n.ply === 'number' ? `?ply=${n.ply}` : ''}`
+                );
+              }
+            });
+            toast.show();
+          } catch {
+            // ignore
+          }
+        }
+      },
     });
 
     registerIpcHandlers();
@@ -761,8 +868,10 @@ if (!gotLock) {
     const settings = db.getSettings();
     if (settings.username) {
       queueManager.startAutoWatchTimer();
-      // Gently ensure top 5 newest games get Phase 1 priority without duplicating existing jobs
-      queueManager.enqueuePendingBackfill(settings.backfillLimit);
+      // v2.2.0: On every startup, refresh newest 10 games AND run full archive catch-up if never done or >= 9 new games!
+      setTimeout(() => {
+        void queueManager.checkNewGamesFromChessCom(true);
+      }, 1500);
     }
     if (!stockfishManager.getStatus().installed) {
       void stockfishManager.ensureInstalled(false);

@@ -5,9 +5,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AnalysisProfile,
+  AppNotification,
   AppSettings,
   CompactAnalysis,
   EngineIntensity,
+  GameSearchHit,
   OpeningDetailSummary,
   PlayerColor,
   QueueEntry,
@@ -23,8 +25,8 @@ import type {
 } from '@/types/chess';
 import { computeOpeningStats, type OpeningStatRow } from '@/lib/stats/analytics';
 
-export const DB_SCHEMA_VERSION = 3;
-export const DETAILED_WINDOW_LIMIT = 50;
+export const DB_SCHEMA_VERSION = 4;
+export const DETAILED_WINDOW_LIMIT = 10; // Newest 10 games auto-analyzed in full detail!
 export const CENTRAL_DB_FILENAME = 'sigma-analysis.db';
 export const LEGACY_DB_FILENAME = 'sigma-analyse.sqlite';
 
@@ -188,22 +190,24 @@ export function createDefaultSettings(): AppSettings {
   const preset = getResourcePreset('balanced', cores, totalRamMb);
   return {
     username: '',
-    backfillLimit: 500,
+    backfillLimit: 0, // 0 = import ALL available Chess.com games (no 500 cap!)
     autoMode: 'backfill_then_watch',
     autoCheckNewGames: true,
     autoCheckIntervalMinutes: 15,
     minimizeToTray: true,
     launchAtStartup: false,
-    enableDeepPass: true,
+    desktopNotifications: false,
+    sidebarCollapsed: false,
+    enableDeepPass: false, // Top 10 already run at solid quality depth 14 / MultiPV 2!
     engineIntensity: 'standard',
     resourceProfile: 'balanced',
     cpuLimitPercent: preset.cpuLimitPercent, // 10%!
     engineThreads: preset.threads, // 1 thread!
     engineHashMb: preset.hashMb, // conservative 128 MB!
-    engineDepth: 15,
-    quickDepth: 10,
+    engineDepth: 14,
+    quickDepth: 14,
     engineMoveTimeMs: 0,
-    multiPv: 3,
+    multiPv: 2,
     boardTheme: 'slate',
     showCoordinates: true,
     showEvalBar: true,
@@ -488,6 +492,48 @@ export class LocalDatabase {
       );
     `);
 
+    // ---- v2.2.0 Schema v4: automatic pre-migration backup, `notifications`, `opponent_name` index ----
+    const prevSchemaRow = this.db
+      .prepare(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)
+      .get() as { value: string } | undefined;
+    const prevSchemaVer = Number(prevSchemaRow?.value ?? '0');
+    if (prevSchemaVer > 0 && prevSchemaVer < DB_SCHEMA_VERSION) {
+      const bakPath = `${this.dbPath}.pre-v${DB_SCHEMA_VERSION}.bak`;
+      if (!fs.existsSync(bakPath)) {
+        try {
+          this.db.exec('PRAGMA wal_checkpoint(FULL);');
+          fs.copyFileSync(this.dbPath, bakPath);
+        } catch {
+          // ignore if backup fails
+        }
+      }
+    }
+
+    if (!this.tableHasColumn('games', 'opponent_name')) {
+      this.db.exec(`ALTER TABLE games ADD COLUMN opponent_name TEXT NOT NULL DEFAULT '';`);
+      this.db.exec(`
+        UPDATE games SET opponent_name = COALESCE(json_extract(payload_json, '$.opponentName'), '');
+      `);
+    }
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_games_opponent ON games(owner_username, opponent_name COLLATE NOCASE);`);
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        game_id TEXT,
+        ply INTEGER,
+        move_label TEXT,
+        opponent_name TEXT,
+        date_iso TEXT,
+        read INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(read, created_at DESC);
+    `);
+
     const nowTs = Date.now();
     this.db
       .prepare(
@@ -563,14 +609,14 @@ export class LocalDatabase {
     const clean: AppSettings = {
       ...next,
       username: (next.username ?? '').trim().toLowerCase(),
-      backfillLimit: Math.max(10, Math.min(2000, Math.round(next.backfillLimit || 500))),
+      backfillLimit: Math.max(0, Math.min(50000, Math.round(next.backfillLimit || 0))),
       cpuLimitPercent: Math.max(3, Math.min(100, Math.round(next.cpuLimitPercent || 10))),
       engineThreads: Math.max(1, Math.min(64, Math.round(next.engineThreads || 1))),
       engineHashMb: Math.max(16, Math.min(8192, Math.round(next.engineHashMb || 128))),
-      engineDepth: Math.max(8, Math.min(24, Math.round(next.engineDepth || 15))),
-      quickDepth: Math.max(7, Math.min(14, Math.round(next.quickDepth || 10))),
+      engineDepth: Math.max(8, Math.min(24, Math.round(next.engineDepth || 14))),
+      quickDepth: Math.max(7, Math.min(20, Math.round(next.quickDepth || 14))),
       engineMoveTimeMs: Math.max(0, Math.min(60000, Math.round(next.engineMoveTimeMs || 0))),
-      multiPv: Math.max(1, Math.min(5, Math.round(next.multiPv || 3))),
+      multiPv: Math.max(1, Math.min(5, Math.round(next.multiPv || 2))),
       autoCheckIntervalMinutes: Math.max(5, Math.min(240, Math.round(next.autoCheckIntervalMinutes || 15))),
     };
     this.db
@@ -678,8 +724,8 @@ export class LocalDatabase {
     const insertStmt = this.db.prepare(`
       INSERT INTO games (
         id, owner_username, end_time, time_class, result, user_color, eco,
-        is_standard_variant, analyzed, archive_key, opening_seq, pgn_hash, pinned_detailed, payload_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        is_standard_variant, analyzed, archive_key, opening_seq, pgn_hash, pinned_detailed, opponent_name, payload_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `);
 
     let inserted = 0;
@@ -708,6 +754,7 @@ export class LocalDatabase {
           enriched.archiveKey,
           enriched.openingSeq ?? null,
           pgnHash,
+          enriched.opponentName ?? '',
           JSON.stringify(enriched),
           enriched.createdAt || Date.now()
         );
@@ -754,6 +801,148 @@ export class LocalDatabase {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Fast SQLite global search across opponent name, date, result, opening, ECO, and time class.
+   * Never loads the full games table into frontend memory!
+   */
+  searchGames(username: string, rawQuery: string, limit = 15): GameSearchHit[] {
+    const lower = (username || '').trim().toLowerCase();
+    const q = (rawQuery || '').trim().toLowerCase();
+    if (!lower || !q) return [];
+
+    // Support German result keywords
+    const resultMatch =
+      q === 'sieg' || q === 'win' || q === 'gewonnen'
+        ? 'win'
+        : q === 'niederlage' || q === 'loss' || q === 'verloren'
+        ? 'loss'
+        : q === 'remis' || q === 'draw'
+        ? 'draw'
+        : null;
+
+    const pattern = `%${q}%`;
+    const rows = resultMatch
+      ? (this.db
+          .prepare(
+            `SELECT payload_json FROM games
+             WHERE owner_username = ?
+               AND (result = ? OR LOWER(opponent_name) LIKE ? OR LOWER(json_extract(payload_json, '$.openingName')) LIKE ?)
+             ORDER BY end_time DESC LIMIT ?`
+          )
+          .all(lower, resultMatch, pattern, pattern, Math.max(1, Math.min(50, limit))) as Array<{
+          payload_json: string;
+        }>)
+      : (this.db
+          .prepare(
+            `SELECT payload_json FROM games
+             WHERE owner_username = ?
+               AND (
+                 LOWER(opponent_name) LIKE ?
+                 OR LOWER(eco) LIKE ?
+                 OR LOWER(time_class) LIKE ?
+                 OR LOWER(json_extract(payload_json, '$.openingName')) LIKE ?
+                 OR LOWER(json_extract(payload_json, '$.dateIso')) LIKE ?
+                 OR LOWER(json_extract(payload_json, '$.whiteName')) LIKE ?
+                 OR LOWER(json_extract(payload_json, '$.blackName')) LIKE ?
+               )
+             ORDER BY end_time DESC LIMIT ?`
+          )
+          .all(
+            lower,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            Math.max(1, Math.min(50, limit))
+          ) as Array<{ payload_json: string }>);
+
+    const hits: GameSearchHit[] = [];
+    for (const r of rows) {
+      try {
+        const g = JSON.parse(r.payload_json) as StoredGame;
+        hits.push({
+          id: g.id,
+          opponentName: g.opponentName,
+          dateIso: g.dateIso,
+          result: g.result,
+          userColor: g.userColor,
+          timeClass: g.timeClass,
+          eco: g.eco,
+          openingName: g.openingName,
+          userRating: g.userRating,
+          opponentRating: g.opponentRating,
+          analyzed: g.analyzed,
+          brilliantCount: g.brilliantCount,
+        });
+      } catch {
+        // skip
+      }
+    }
+    return hits;
+  }
+
+  // ---- Persistent Deduplicated Notifications ----
+  addNotification(input: Omit<AppNotification, 'read'> & { read?: boolean }): boolean {
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO notifications (
+          id, kind, title, body, game_id, ply, move_label, opponent_name, date_iso, read, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.id,
+        input.kind,
+        input.title,
+        input.body,
+        input.gameId ?? null,
+        input.ply ?? null,
+        input.moveLabel ?? null,
+        input.opponentName ?? null,
+        input.dateIso ?? null,
+        input.read ? 1 : 0,
+        input.createdAt || Date.now()
+      );
+    return Number(res.changes) > 0;
+  }
+
+  getNotifications(limit = 50): AppNotification[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, kind, title, body, game_id, ply, move_label, opponent_name, date_iso, read, created_at
+         FROM notifications ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(Math.max(1, Math.min(200, limit))) as Array<Record<string, any>>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      title: r.title,
+      body: r.body,
+      gameId: r.game_id ?? undefined,
+      ply: typeof r.ply === 'number' ? r.ply : undefined,
+      moveLabel: r.move_label ?? undefined,
+      opponentName: r.opponent_name ?? undefined,
+      dateIso: r.date_iso ?? undefined,
+      read: r.read === 1,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  markNotificationRead(id: string): void {
+    this.db.prepare(`UPDATE notifications SET read = 1 WHERE id = ?`).run(id);
+  }
+
+  markAllNotificationsRead(): void {
+    this.db.prepare(`UPDATE notifications SET read = 1 WHERE read = 0`).run();
+  }
+
+  deleteNotification(id: string): void {
+    this.db.prepare(`DELETE FROM notifications WHERE id = ?`).run(id);
   }
 
   /**
@@ -1972,6 +2161,7 @@ export class LocalDatabase {
           DELETE FROM analysis_queue;
           DELETE FROM analyses;
           DELETE FROM compact_analyses;
+          DELETE FROM notifications;
           DELETE FROM trainer_cards;
           DELETE FROM archive_cache;
           DELETE FROM opening_stats_cache;

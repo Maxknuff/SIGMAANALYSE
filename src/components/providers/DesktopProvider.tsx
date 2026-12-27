@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type {
   AnalysisProfile,
+  AppNotification,
   AppSettings,
   BackgroundQueueStatus,
   EngineIntensity,
@@ -15,22 +16,24 @@ import type {
 
 const FALLBACK_SETTINGS: AppSettings = {
   username: '',
-  backfillLimit: 500,
+  backfillLimit: 0,
   autoMode: 'backfill_then_watch',
   autoCheckNewGames: true,
   autoCheckIntervalMinutes: 15,
   minimizeToTray: true,
   launchAtStartup: false,
-  enableDeepPass: true,
+  desktopNotifications: false,
+  sidebarCollapsed: false,
+  enableDeepPass: false,
   engineIntensity: 'standard',
   resourceProfile: 'balanced',
   cpuLimitPercent: 10,
   engineThreads: 1,
   engineHashMb: 128,
-  engineDepth: 15,
-  quickDepth: 10,
+  engineDepth: 14,
+  quickDepth: 14,
   engineMoveTimeMs: 0,
-  multiPv: 3,
+  multiPv: 2,
   boardTheme: 'slate',
   showCoordinates: true,
   showEvalBar: true,
@@ -70,6 +73,13 @@ interface DesktopContextValue {
   games: StoredGame[];
   analyses: StoredAnalysis[];
   analysesByGameId: Map<string, StoredAnalysis>;
+  notifications: AppNotification[];
+  unreadCount: number;
+  refreshNotifications: () => Promise<void>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
+  disconnectProfile: () => Promise<void>;
   importProgress: ImportProgress;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   resetSettings: () => Promise<void>;
@@ -118,8 +128,15 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [profileRecord, setProfileRecord] = useState<StoredProfileRecord | null>(null);
   const [games, setGames] = useState<StoredGame[]>([]);
   const [analyses, setAnalyses] = useState<StoredAnalysis[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [importProgress, setImportProgress] = useState<ImportProgress>(IDLE_IMPORT);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const refreshNotifications = useCallback(async () => {
+    if (!window.sigmaApi) return;
+    const list = await window.sigmaApi.getNotifications(60);
+    setNotifications(list);
+  }, []);
 
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -149,7 +166,7 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const refreshAllData = useCallback(async () => {
     if (!window.sigmaApi) return;
-    const [s, prof, gList, aList, qSt, qEntries, sf] = await Promise.all([
+    const [s, prof, gList, aList, qSt, qEntries, sf, notifs] = await Promise.all([
       window.sigmaApi.getSettings(),
       window.sigmaApi.getProfile(),
       window.sigmaApi.getGames(),
@@ -157,6 +174,7 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       window.sigmaApi.getQueueStatus(),
       window.sigmaApi.getQueueEntries({ limit: 40, offset: 0 }),
       window.sigmaApi.getStockfishStatus(),
+      window.sigmaApi.getNotifications(60),
     ]);
     setSettings(s);
     applyThemeClass(s.theme);
@@ -166,6 +184,7 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setQueueStatus(qSt);
     setQueueEntries(qEntries);
     setStockfishStatus(sf);
+    setNotifications(notifs);
   }, []);
 
   useEffect(() => {
@@ -190,6 +209,9 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const offImp = api.onImportProgress(setImportProgress);
     const offQ = api.onQueueStatus(setQueueStatus);
     const offSf = api.onStockfishStatus(setStockfishStatus);
+    const offNotif = api.onNotificationsChanged(() => {
+      void refreshNotifications();
+    });
     // Scoped reload: don't blindly re-read every table on every background analysis completion!
     const offData = api.onDataChanged((reason) => {
       if (reason === 'profile') {
@@ -210,9 +232,10 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       offImp();
       offQ();
       offSf();
+      offNotif();
       offData();
     };
-  }, [refreshAllData]);
+  }, [refreshAllData, refreshNotifications]);
 
   useEffect(() => {
     applyThemeClass(settings.theme);
@@ -239,16 +262,42 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [pushToast]);
 
   const connectProfile = useCallback(
-    async (username: string, backfillLimit = 500) => {
+    async (username: string, backfillLimit = 0) => {
       if (!window.sigmaApi) throw new Error('Desktop-API nicht verfügbar.');
       await window.sigmaApi.connectProfile(username, backfillLimit);
       await refreshAllData();
       pushToast(
-        `Verbunden mit ${username} — neueste 5 Partien werden zuerst schnell analysiert.`,
+        `Verbunden mit ${username} — alle Partien werden importiert, die neuesten 10 detailliert analysiert.`,
         'success'
       );
     },
     [refreshAllData, pushToast]
+  );
+
+  const markNotificationRead = useCallback(async (id: string) => {
+    await window.sigmaApi?.markNotificationRead(id);
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  }, []);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    await window.sigmaApi?.markAllNotificationsRead();
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  }, []);
+
+  const deleteNotification = useCallback(async (id: string) => {
+    await window.sigmaApi?.deleteNotification(id);
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const disconnectProfile = useCallback(async () => {
+    await window.sigmaApi?.disconnectProfile();
+    await refreshAllData();
+    pushToast('Profil getrennt (lokale Partien bleiben gespeichert).', 'info');
+  }, [refreshAllData, pushToast]);
+
+  const unreadCount = useMemo(
+    () => notifications.reduce((acc, n) => acc + (n.read ? 0 : 1), 0),
+    [notifications]
   );
 
   const refreshProfile = useCallback(async () => {
@@ -365,6 +414,13 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
         games,
         analyses,
         analysesByGameId,
+        notifications,
+        unreadCount,
+        refreshNotifications,
+        markNotificationRead,
+        markAllNotificationsRead,
+        deleteNotification,
+        disconnectProfile,
         importProgress,
         updateSettings,
         resetSettings,

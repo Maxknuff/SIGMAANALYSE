@@ -1,6 +1,7 @@
 import type {
   AnalysisProfile,
   AppBuildInfo,
+  AppNotification,
   AppSettings,
   BackgroundQueueStatus,
   CompactAnalysis,
@@ -8,6 +9,7 @@ import type {
   EngineIntensity,
   EnginePvLine,
   EngineScore,
+  GameSearchHit,
   ImportProgress,
   OpeningDetailSummary,
   PlayerColor,
@@ -101,6 +103,7 @@ export interface SigmaDesktopApi {
   // Data CRUD
   getProfile: (username?: string) => Promise<StoredProfileRecord | null>;
   getGames: (username?: string) => Promise<StoredGame[]>;
+  searchGames: (query: string, limit?: number) => Promise<GameSearchHit[]>;
   getGameById: (id: string) => Promise<StoredGame | null>;
   deleteGame: (id: string) => Promise<void>;
   getAnalyses: () => Promise<StoredAnalysis[]>;
@@ -108,6 +111,13 @@ export interface SigmaDesktopApi {
   getCompactAnalysisByGameId: (gameId: string) => Promise<CompactAnalysis | null>;
   setGamePinnedDetailed: (gameId: string, pinned: boolean) => Promise<void>;
   clearAllData: (onlyCurrentUser?: boolean) => Promise<void>;
+  disconnectProfile: () => Promise<void>;
+
+  // Notifications (persistent, deduplicated, Brilliant alerts)
+  getNotifications: (limit?: number) => Promise<AppNotification[]>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
 
   // Cached Openings
   getOpeningStatsCached: (colorFilter?: PlayerColor | 'both') => Promise<OpeningStatRow[]>;
@@ -148,11 +158,14 @@ export interface SigmaDesktopApi {
   restoreDatabase: () => Promise<BackupResult>;
   exportAllJson: () => Promise<BackupResult>;
   exportPgnFile: (pgn: string, defaultName: string) => Promise<BackupResult>;
+  exportHtmlFile: (html: string, defaultName: string) => Promise<BackupResult>;
+  exportPdfFromHtml: (html: string, defaultName: string) => Promise<BackupResult>;
 
   // Push event subscriptions
   onImportProgress: (cb: (p: ImportProgress) => void) => () => void;
   onQueueStatus: (cb: (s: BackgroundQueueStatus) => void) => () => void;
   onStockfishStatus: (cb: (s: StockfishStatus) => void) => () => void;
+  onNotificationsChanged: (cb: () => void) => () => void;
   onDataChanged: (cb: (reason?: string) => void) => () => void;
   onNavigate: (cb: (path: string) => void) => () => void;
 }

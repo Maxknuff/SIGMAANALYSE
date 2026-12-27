@@ -2,6 +2,25 @@
 
 Alle wesentlichen Änderungen an **SIGMA-ANALYSE** (`Maxknuff/SIGMAANALYSE`) werden hier versioniert dokumentiert.
 
+## [2.2.0] — 2026-12-27
+
+### Neu
+- **Vollständiger Chess.com-Import ohne 500-Partien-Limit**: Alle verfügbaren Monatsarchive werden in **9er-Blöcken** schrittweise importiert und sofort in SQLite gesichert. Ein unterbrochener Import wird fortgesetzt; defekte Einzelpartien brechen den Import nicht mehr ab.
+- **Inkrementelle Aktualisierung**: Automatischer Abgleich der neuesten 10 Partien beim Programmstart; sobald ≥ 9 neue Partien seit dem letzten Vollabgleich vorliegen, wird automatisch eine zusätzliche Archiv-Synchronisierung ausgelöst.
+- **Neue Top-10-Analyselogik**: Nur die **10 neuesten** geeigneten Partien werden automatisch detailliert mit Stockfish analysiert (P1: allerneueste Partie, P2: übrige 9). Ältere Partien bleiben vollständig für Rating-Verlauf, Statistiken, Eröffnungen und Suche gespeichert; manuelle Detailanalysen älterer Partien sind jederzeit möglich. Vorhandene Analysen werden nicht mehr automatisch gelöscht.
+- **Vollständige Rating-Historie & 8 Zeitraumfilter**: Getrennt für Rapid, Blitz und Bullet mit **Heute**, **Letzte 24 Stunden**, **Letzte 48 Stunden**, **Letzte 7 Tage**, **Letzter Monat**, **Letzte 6 Monate**, **Letztes Jahr** und **Alle Partien** — inkl. Start-/End-Rating, **Elo-Zuwachs**, Gewinnquote, Weiß/Schwarz-Bilanz und transparenter **Analyseabdeckung**.
+- **Neue Seite „Statistiken“ (`/statistics`)** für detaillierte Zeitraum- und Zeitkontroll-Auswertungen.
+- **Einklappbare linke Sidebar** (inkl. mobiler Ansicht) mit **sofortiger SQLite-Gegnersuche** (z. B. `Tenere`, Datum, Ergebnis, Eröffnung, Zeitkontrolle) und **Benutzerprofil-Menü** am unteren Ende.
+- **Benachrichtigungsglocke & Brilliant-Meldungen**: Persistente, deduplizierte `notifications`-Tabelle in SQLite. Klick auf eine **Brilliant**-Meldung öffnet direkt die entsprechende Partie und springt auf den exakten Zug (`?ply=N`). Optional native Windows-Benachrichtigungen.
+- **„Analyse teilen“**: Export einzelner Partien als **eigenständige interaktive HTML-Datei** (offline nutzbar mit SVG-Schachbrett, Zugnavigation, Bewertungsgraph & Brilliant-Anzeige), als **annotiertes PGN** (`[%eval]`, `[%clk]`, Kommentare) oder als **PDF-Bericht**. Strikter Datenschutz: es werden ausschließlich Daten der gewählten Partie exportiert.
+
+### Verbessert & Behoben
+- **Datenbank-Schema v4**: Neue `notifications`-Tabelle, automatisches Vorab-Backup bei Schema-Upgrade, Suchindex auf `games(owner_username, opponent_name)` — null Datenverlust.
+- **Performance**: `useDesktop` & Sidebar-Suche arbeiten mit begrenzten SQLite-Abfragen; CPU-Begrenzung (`1 Thread`, `128 MB`, `≤ 10 % CPU`, `PRIORITY_LOW`) bleibt vollständig erhalten.
+- **DesktopOnboarding**: Standardmäßig auf vollständigen Import aller verfügbaren Partien umgestellt.
+
+---
+
 ## [2.1.0] — 2026-12-27
 
 ### Neu

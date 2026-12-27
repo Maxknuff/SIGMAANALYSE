@@ -24,9 +24,11 @@ import {
 import { useDesktop } from '@/components/providers/DesktopProvider';
 import { DesktopOnboarding } from '@/components/onboarding/DesktopOnboarding';
 import {
-  buildRatingHistory,
+  TIMEFRAME_OPTIONS,
   computeOverallStats,
   computeQualityStats,
+  computeTimeframeStats,
+  type TimeframeKey,
 } from '@/lib/stats/analytics';
 import type { TimeClass } from '@/types/chess';
 
@@ -45,6 +47,7 @@ export const DashboardPage: React.FC = () => {
     profileRecord,
     games,
     analyses,
+    analysesByGameId,
     queueStatus,
     importProgress,
     importGames,
@@ -52,13 +55,15 @@ export const DashboardPage: React.FC = () => {
   } = useDesktop();
 
   const [ratingTimeClass, setRatingTimeClass] = useState<'rapid' | 'blitz' | 'bullet'>('blitz');
+  const [ratingTimeframe, setRatingTimeframe] = useState<TimeframeKey>('all');
 
   const overall = useMemo(() => computeOverallStats(games, false), [games]);
   const quality = useMemo(() => computeQualityStats(games, analyses), [games, analyses]);
-  const ratingHistory = useMemo(
-    () => buildRatingHistory(games, ratingTimeClass),
-    [games, ratingTimeClass]
+  const tfStats = useMemo(
+    () => computeTimeframeStats(games, analysesByGameId, ratingTimeClass, ratingTimeframe),
+    [games, analysesByGameId, ratingTimeClass, ratingTimeframe]
   );
+  const ratingHistory = tfStats.ratingHistory;
 
   const recentGames = useMemo(() => games.filter((g) => g.isStandardVariant).slice(0, 6), [games]);
   const recentAnalyzed = useMemo(
@@ -234,7 +239,15 @@ export const DashboardPage: React.FC = () => {
             <div>
               <h2 className="text-sm font-semibold">Rating-Entwicklung (importierte Partien)</h2>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                Reale Werte aus deinen importierten Partien ({ratingHistory.length} Datenpunkte)
+                {tfStats.eloDelta !== null && (
+                  <strong className={tfStats.eloDelta >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                    {tfStats.eloDelta >= 0 ? `+${tfStats.eloDelta}` : tfStats.eloDelta} Elo ·{' '}
+                  </strong>
+                )}
+                {tfStats.winRate.toFixed(1)} % Siege ({tfStats.totalGames} Partien)
+                {tfStats.avgAccuracyEstimate !== null
+                  ? ` · Genauigkeit: ${tfStats.avgAccuracyEstimate.toFixed(1)} % (${tfStats.analyzedGames}/${tfStats.totalGames} analysiert)`
+                  : ` · ${ratingHistory.length} Datenpunkte`}
               </p>
             </div>
             <div className="flex gap-1 rounded-full bg-slate-900/6 p-1 dark:bg-white/10">
@@ -255,11 +268,28 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="mt-4 h-60 w-full">
+          <div className="mt-2.5 flex flex-wrap gap-1">
+            {TIMEFRAME_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setRatingTimeframe(opt.key)}
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition ${
+                  ratingTimeframe === opt.key
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'bg-slate-900/5 text-[var(--text-secondary)] hover:bg-slate-900/10 dark:bg-white/8'
+                }`}
+              >
+                {opt.short}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3 h-56 w-full">
             {ratingHistory.length >= 2 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={ratingHistory} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                  <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={28} />
+                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={28} />
                   <YAxis domain={['dataMin - 25', 'dataMax + 25']} tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
                   <Tooltip
                     content={({ active, payload }) => {

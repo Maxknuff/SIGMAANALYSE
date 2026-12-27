@@ -83,7 +83,7 @@ export const SettingsPage: React.FC = () => {
       {/* Chess.com Account */}
       <section className="glass-panel rounded-3xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold">
-          <User className="h-4 w-4 text-sky-600" /> Chess.com-Benutzername & 500-Partien-Import
+          <User className="h-4 w-4 text-sky-600" /> Chess.com-Benutzername & vollständiger Import
         </div>
         <form onSubmit={handleConnect} className="flex flex-col gap-2.5 sm:flex-row">
           <input
@@ -98,33 +98,11 @@ export const SettingsPage: React.FC = () => {
             disabled={connecting}
             className="rounded-2xl bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
           >
-            {connecting ? 'Prüfe…' : 'Speichern & Importieren'}
+            {connecting ? 'Importiere…' : 'Speichern & Alle importieren'}
           </button>
         </form>
 
-        <div className="grid gap-3 sm:grid-cols-3 text-xs">
-          <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Rückwirkendes Limit</span>
-            <input
-              type="number"
-              min={10}
-              max={2000}
-              value={settings.backfillLimit}
-              onChange={(e) => void updateSettings({ backfillLimit: Number(e.target.value) })}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 font-medium dark:bg-slate-900/65"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Automatik-Modus</span>
-            <select
-              value={settings.autoMode}
-              onChange={(e) => void updateSettings({ autoMode: e.target.value as 'watch_new' | 'backfill_then_watch' })}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 font-medium dark:bg-slate-900/65"
-            >
-              <option value="backfill_then_watch">Modus B → A (500 rückwirkend, dann neu)</option>
-              <option value="watch_new">Modus A (nur neue Partien)</option>
-            </select>
-          </label>
+        <div className="grid gap-3 sm:grid-cols-2 text-xs">
           <label className="space-y-1">
             <span className="text-[var(--text-secondary)]">Sync-Intervall (Minuten)</span>
             <input
@@ -136,17 +114,17 @@ export const SettingsPage: React.FC = () => {
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 font-medium dark:bg-slate-900/65"
             />
           </label>
+          <div className="rounded-xl bg-slate-900/4 px-3 py-2 text-[11px] text-[var(--text-secondary)] dark:bg-white/6">
+            <strong className="text-[var(--text-primary)]">Importmodus:</strong> Vollständig (kein 500-Partien-Limit, 9er-Blöcke). Automatische Detailanalyse nur für die <strong>10 neuesten Partien</strong>.
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2 text-xs">
           <button type="button" disabled={importProgress.running || !settings.username} onClick={() => void importGames({ mode: 'update' })} className="rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white disabled:opacity-45">
-            Neue Partien aktualisieren
-          </button>
-          <button type="button" disabled={importProgress.running || !settings.username} onClick={() => void importGames({ mode: 'backfill', limit: settings.backfillLimit })} className="glass-pill rounded-xl px-4 py-2 font-semibold disabled:opacity-45">
-            Letzte {settings.backfillLimit} nachladen
+            Neue Partien prüfen (Top 10)
           </button>
           <button type="button" disabled={importProgress.running || !settings.username} onClick={() => void importGames({ mode: 'all' })} className="glass-pill rounded-xl px-4 py-2 font-semibold disabled:opacity-45">
-            Gesamte Historie importieren
+            Alle verfügbaren Partien importieren
           </button>
           {importProgress.running && (
             <button type="button" onClick={() => void cancelImport()} className="rounded-xl bg-rose-500/15 px-3 py-2 font-semibold text-rose-600">
@@ -156,7 +134,13 @@ export const SettingsPage: React.FC = () => {
         </div>
         {importProgress.phase !== 'idle' && (
           <p className="text-[11px] text-[var(--text-secondary)]">
-            Status: {importProgress.message} (Gefunden: {importProgress.gamesFound} · Neu: {importProgress.gamesImported} · Duplikate: {importProgress.gamesSkipped})
+            Status: {importProgress.message} (Gefunden: {importProgress.gamesFound} · Neu: {importProgress.gamesImported} · Vorhanden: {importProgress.gamesSkipped}
+            {typeof importProgress.currentBlock === 'number' && importProgress.totalBlocks
+              ? ` · Block ${importProgress.currentBlock}/${importProgress.totalBlocks}`
+              : ''}
+            {importProgress.lastSyncAt
+              ? ` · Stand: ${new Date(importProgress.lastSyncAt).toLocaleTimeString('de-DE')}`
+              : ''})
           </p>
         )}
       </section>
@@ -246,14 +230,10 @@ export const SettingsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
           <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Tiefe (Erst-Analyse)</span>
-            <input type="number" min={7} max={14} value={settings.quickDepth ?? 10} onChange={(e) => void updateSettings({ quickDepth: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Tiefe (Vertiefend)</span>
-            <input type="number" min={12} max={24} value={settings.engineDepth} onChange={(e) => void updateSettings({ engineDepth: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
+            <span className="text-[var(--text-secondary)]">Tiefe (Top 10 Detailanalyse)</span>
+            <input type="number" min={10} max={24} value={settings.engineDepth} onChange={(e) => void updateSettings({ engineDepth: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
           </label>
           <label className="space-y-1">
             <span className="text-[var(--text-secondary)]">Suchzeit (ms, 0=Tiefe)</span>
@@ -269,14 +249,9 @@ export const SettingsPage: React.FC = () => {
           </label>
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs">
-          <input
-            type="checkbox"
-            checked={settings.enableDeepPass !== false}
-            onChange={(e) => void updateSettings({ enableDeepPass: e.target.checked })}
-          />
-          Nach Schnell-Analysen automatisch Phase 3 (vertiefende Analyse mit niedriger Priorität) ausführen
-        </label>
+        <p className="text-[11px] text-[var(--text-secondary)]">
+          Die automatische Hintergrundanalyse konzentriert sich gezielt auf deine <strong>10 neuesten Partien</strong> (mit MultiPV ≥ 2 für zuverlässige Brilliant-Erkennung). Ältere Partien können jederzeit manuell in der Partienliste analysiert werden.
+        </p>
       </section>
 
       {/* Appearance & Desktop Tray */}
@@ -314,6 +289,7 @@ export const SettingsPage: React.FC = () => {
         <div className="flex flex-wrap gap-4 pt-1">
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.minimizeToTray} onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })} /> Beim Schließen in System-Tray minimieren</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.launchAtStartup} onChange={(e) => void updateSettings({ launchAtStartup: e.target.checked })} /> Mit Windows starten (optional)</label>
+          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={Boolean(settings.desktopNotifications)} onChange={(e) => void updateSettings({ desktopNotifications: e.target.checked })} /> Native Windows-Benachrichtigungen (z. B. bei Brilliant)</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.autoCheckNewGames} onChange={(e) => void updateSettings({ autoCheckNewGames: e.target.checked })} /> Automatisch auf neue Chess.com-Partien prüfen</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.showEvalBar} onChange={(e) => void updateSettings({ showEvalBar: e.target.checked })} /> Bewertungsbalken</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.showBestMoveArrow} onChange={(e) => void updateSettings({ showBestMoveArrow: e.target.checked })} /> Best-Move-Pfeile</label>
@@ -481,14 +457,14 @@ export const SettingsPage: React.FC = () => {
           <div className="rounded-2xl bg-slate-900/4 p-3 dark:bg-white/6">
             <div className="text-[10px] text-[var(--text-secondary)]">Datenbank-Schema & Größe</div>
             <div className="font-semibold">
-              v{diagnostics?.dbSchemaVersion ?? 3} · {diagnostics ? `${(diagnostics.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—'}
+              v{diagnostics?.dbSchemaVersion ?? 4} · {diagnostics ? `${(diagnostics.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—'}
             </div>
           </div>
         </div>
         {diagnostics && (
           <div className="rounded-2xl bg-slate-900/4 p-3 text-[11px] dark:bg-white/6">
             <strong>Speicheraufteilung ({diagnostics.storage.totalGames} Partien):</strong>{' '}
-            {diagnostics.storage.detailedGames} detailliert (Rollierendes Fenster: {diagnostics.storage.detailedWindowLimit}, davon {diagnostics.storage.pinnedDetailedGames} manuell gepinnt) ·{' '}
+            {diagnostics.storage.detailedGames} detailliert (Top-{diagnostics.storage.detailedWindowLimit}-Automatik aktiv, ältere Analysen bleiben erhalten) ·{' '}
             {diagnostics.storage.compactGames} kompakt ·{' '}
             {diagnostics.storage.unanalyzedGames} offen ·{' '}
             {diagnostics.storage.variantGames} Varianten ·{' '}

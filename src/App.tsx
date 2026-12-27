@@ -11,6 +11,7 @@ const QueuePage = lazy(() => import('@/pages/QueuePage').then((m) => ({ default:
 const OpeningsPage = lazy(() => import('@/pages/OpeningsPage').then((m) => ({ default: m.OpeningsPage })));
 const TrainingPage = lazy(() => import('@/pages/TrainingPage').then((m) => ({ default: m.TrainingPage })));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const StatisticsPage = lazy(() => import('@/pages/StatisticsPage').then((m) => ({ default: m.StatisticsPage })));
 
 const PageFallback = () => (
   <div className="space-y-4">
@@ -33,6 +34,7 @@ export const App: React.FC = () => {
                 <Route path="/analyses" element={<QueuePage />} />
                 <Route path="/openings" element={<OpeningsPage />} />
                 <Route path="/training" element={<TrainingPage />} />
+                <Route path="/statistics" element={<StatisticsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

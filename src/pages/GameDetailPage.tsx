@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import {
   AlertTriangle,
@@ -14,12 +14,14 @@ import {
   FlipVertical2,
   Info,
   RotateCcw,
+  Share2,
   Sparkles,
 } from 'lucide-react';
 import { useDesktop } from '@/components/providers/DesktopProvider';
 import { ChessBoard, type BoardArrow } from '@/components/chess/ChessBoard';
 import { CLASSIFICATION_ORDER, classificationMeta, MoveBadge } from '@/components/chess/MoveBadge';
 import { EvalChart } from '@/components/charts/EvalChart';
+import { ShareAnalysisDialog } from '@/components/share/ShareAnalysisDialog';
 import { parsePgnMoves } from '@/lib/chess/pgnParser';
 import { formatScore } from '@/lib/chess/evalMath';
 import type {
@@ -34,7 +36,9 @@ import type {
 
 export const GameDetailPage: React.FC = () => {
   const params = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const gameId = decodeURIComponent(params.id ?? '');
+  const initialPlyParam = Number(searchParams.get('ply') ?? '0');
   const { settings, games, analysesByGameId, queueStatus, prioritizeGame, pushToast } = useDesktop();
 
   const [game, setGame] = useState<StoredGame | null>(null);
@@ -43,6 +47,7 @@ export const GameDetailPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [orientation, setOrientation] = useState<PlayerColor>('white');
   const [currentPly, setCurrentPly] = useState(0);
+  const [shareOpen, setShareOpen] = useState(false);
 
   // Explore variation mode
   const [exploreFen, setExploreFen] = useState<string | null>(null);
@@ -68,6 +73,9 @@ export const GameDetailPage: React.FC = () => {
       setAnalysis(a);
       setCompactAnalysis(c);
       if (g) setOrientation(g.userColor);
+      if (Number.isFinite(initialPlyParam) && initialPlyParam > 0) {
+        setCurrentPly(initialPlyParam);
+      }
       setLoading(false);
     };
     void load();
@@ -75,7 +83,7 @@ export const GameDetailPage: React.FC = () => {
       active = false;
       void window.sigmaApi?.stopLiveEval();
     };
-  }, [gameId, games, analysesByGameId]);
+  }, [gameId, games, analysesByGameId, initialPlyParam]);
 
   const parsed = useMemo(() => (game ? parsePgnMoves(game.pgn) : null), [game]);
 
@@ -275,6 +283,9 @@ export const GameDetailPage: React.FC = () => {
               Chess.com-Spieldaten (noch nicht analysiert)
             </span>
           )}
+          <button type="button" onClick={() => setShareOpen(true)} className="inline-flex items-center gap-1.5 rounded-2xl bg-[var(--accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--accent-hover)]">
+            <Share2 className="h-3.5 w-3.5" /> Analyse teilen
+          </button>
           <button type="button" onClick={() => void handleExportPgn()} className="glass-pill inline-flex items-center gap-1 rounded-2xl px-3 py-1.5 font-semibold">
             <Download className="h-3.5 w-3.5" /> PGN
           </button>
@@ -760,6 +771,15 @@ export const GameDetailPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {shareOpen && (
+        <ShareAnalysisDialog
+          game={game}
+          analysis={analysis}
+          onClose={() => setShareOpen(false)}
+          onToast={pushToast}
+        />
+      )}
     </div>
   );
 };

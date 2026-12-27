@@ -386,3 +386,174 @@ export function computeOpeningStats(
   rows.sort((a, b) => b.games - a.games || b.scoreRate - a.scoreRate);
   return rows;
 }
+
+export type TimeframeKey = 'today' | '24h' | '48h' | '7d' | '1m' | '6m' | '1y' | 'all';
+
+export const TIMEFRAME_OPTIONS: Array<{ key: TimeframeKey; label: string; short: string }> = [
+  { key: 'today', label: 'Heute', short: 'Heute' },
+  { key: '24h', label: 'Letzte 24 Stunden', short: '24h' },
+  { key: '48h', label: 'Letzte 48 Stunden', short: '48h' },
+  { key: '7d', label: 'Letzte 7 Tage', short: '7T' },
+  { key: '1m', label: 'Letzter Monat', short: '1M' },
+  { key: '6m', label: 'Letzte 6 Monate', short: '6M' },
+  { key: '1y', label: 'Letztes Jahr', short: '1J' },
+  { key: 'all', label: 'Alle Partien', short: 'Alle' },
+];
+
+/**
+ * Returns local-timezone epoch start (ms) for the requested timeframe.
+ * Explicitly distinguishes `'today'` (local midnight 00:00) from `'24h'` (rolling now - 24h).
+ */
+export function getTimeframeStartMs(timeframe: TimeframeKey, nowMs = Date.now()): number {
+  const now = new Date(nowMs);
+  switch (timeframe) {
+    case 'today': {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      return start.getTime();
+    }
+    case '24h':
+      return nowMs - 24 * 60 * 60 * 1000;
+    case '48h':
+      return nowMs - 48 * 60 * 60 * 1000;
+    case '7d':
+      return nowMs - 7 * 24 * 60 * 60 * 1000;
+    case '1m': {
+      const d = new Date(nowMs);
+      d.setMonth(d.getMonth() - 1);
+      return d.getTime();
+    }
+    case '6m': {
+      const d = new Date(nowMs);
+      d.setMonth(d.getMonth() - 6);
+      return d.getTime();
+    }
+    case '1y': {
+      const d = new Date(nowMs);
+      d.setFullYear(d.getFullYear() - 1);
+      return d.getTime();
+    }
+    case 'all':
+    default:
+      return 0;
+  }
+}
+
+export interface TimeframeRatingStats {
+  timeframe: TimeframeKey;
+  timeClass: TimeClass;
+  totalGames: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  winRate: number;
+  white: { total: number; wins: number; draws: number; losses: number; winRate: number };
+  black: { total: number; wins: number; draws: number; losses: number; winRate: number };
+  startRating: number | null;
+  endRating: number | null;
+  eloDelta: number | null;
+  bestRating: number | null;
+  analyzedGames: number;
+  avgAccuracyEstimate: number | null;
+  avgAcpl: number | null;
+  ratingHistory: Array<RatingPoint & { label: string }>;
+}
+
+export function computeTimeframeStats(
+  games: StoredGame[],
+  analysesByGameId: Map<string, StoredAnalysis>,
+  timeClass: 'rapid' | 'blitz' | 'bullet',
+  timeframe: TimeframeKey,
+  nowMs = Date.now()
+): TimeframeRatingStats {
+  const startMs = getTimeframeStartMs(timeframe, nowMs);
+  const scoped = games
+    .filter((g) => g.isStandardVariant && g.timeClass === timeClass)
+    .filter((g) => g.endTime * 1000 >= startMs && g.endTime * 1000 <= nowMs + 60_000)
+    .sort((a, b) => a.endTime - b.endTime);
+
+  const white = { total: 0, wins: 0, draws: 0, losses: 0, winRate: 0 };
+  const black = { total: 0, wins: 0, draws: 0, losses: 0, winRate: 0 };
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+
+  let analyzedGames = 0;
+  let accSum = 0;
+  let acplSum = 0;
+  let bestRating: number | null = null;
+  const isShort = timeframe === 'today' || timeframe === '24h' || timeframe === '48h';
+
+  const ratingHistory: Array<RatingPoint & { label: string }> = [];
+
+  for (const g of scoped) {
+    if (g.result === 'win') wins++;
+    else if (g.result === 'draw') draws++;
+    else losses++;
+
+    const side = g.userColor === 'white' ? white : black;
+    side.total++;
+    if (g.result === 'win') side.wins++;
+    else if (g.result === 'draw') side.draws++;
+    else side.losses++;
+
+    if (typeof g.userRating === 'number' && g.userRating > 0) {
+      if (bestRating === null || g.userRating > bestRating) bestRating = g.userRating;
+      const d = new Date(g.endTime * 1000);
+      const label = isShort
+        ? d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+        : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', ...(timeframe === 'all' || timeframe === '1y' ? { year: '2-digit' } : {}) });
+      ratingHistory.push({
+        date: d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        label,
+        timestamp: g.endTime,
+        rating: g.userRating,
+        timeClass: g.timeClass,
+        result: g.result,
+        opponent: g.opponentName,
+        gameId: g.id,
+      });
+    }
+
+    // Strictly count accuracy ONLY for actually analyzed games (never fabricate or mix with winRate!)
+    const an = analysesByGameId.get(g.id);
+    if (an && an.userSummary.movesCount > 0) {
+      analyzedGames++;
+      accSum += an.userSummary.accuracyEstimate;
+      acplSum += an.userSummary.acpl;
+    } else if (typeof g.accuracyEstimateUser === 'number' && g.analyzed) {
+      analyzedGames++;
+      accSum += g.accuracyEstimateUser;
+      acplSum += g.acplUser ?? 0;
+    }
+  }
+
+  white.winRate = pct(white.wins, white.total);
+  black.winRate = pct(black.wins, black.total);
+
+  const startRating = ratingHistory.length > 0 ? ratingHistory[0].rating : null;
+  const endRating = ratingHistory.length > 0 ? ratingHistory[ratingHistory.length - 1].rating : null;
+  const eloDelta =
+    startRating !== null && endRating !== null && ratingHistory.length >= 2
+      ? endRating - startRating
+      : null;
+
+  return {
+    timeframe,
+    timeClass,
+    totalGames: scoped.length,
+    wins,
+    draws,
+    losses,
+    winRate: pct(wins, scoped.length),
+    white,
+    black,
+    startRating,
+    endRating,
+    eloDelta,
+    bestRating,
+    analyzedGames,
+    avgAccuracyEstimate: analyzedGames > 0 ? Math.round((accSum / analyzedGames) * 10) / 10 : null,
+    avgAcpl: analyzedGames > 0 ? Math.round(acplSum / analyzedGames) : null,
+    ratingHistory,
+  };
+}

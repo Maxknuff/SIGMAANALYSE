@@ -13,8 +13,9 @@ import {
 import type { LocalDatabase } from './database';
 
 const BASE_URL = 'https://api.chess.com/pub';
-const USER_AGENT = 'SIGMA-ANALYSE/2.0 (https://github.com/Maxknuff/SIGMAANALYSE; personal desktop chess analyzer)';
+const USER_AGENT = 'SIGMA-ANALYSE/2.2 (https://github.com/Maxknuff/SIGMAANALYSE; personal desktop chess analyzer)';
 const USERNAME_REGEX = /^[a-zA-Z0-9_-]{2,40}$/;
+export const IMPORT_BATCH_SIZE = 9;
 
 interface RawRatingSection {
   last?: { rating?: number; date?: number };
@@ -187,8 +188,10 @@ function parseArchiveUrl(url: string): { year: number; month: number; mm: string
 export interface DesktopImportOptions {
   db: LocalDatabase;
   username: string;
+  /** Default `'all'` — imports ALL available Chess.com games with ZERO 500-game cap! */
   mode: 'backfill' | 'latest' | 'range' | 'all' | 'update';
-  limit?: number; // For 'backfill': default 500 newest standard games
+  /** Optional explicit cap only when caller passes > 0; 0 or undefined = unlimited. */
+  limit?: number;
   fromMonth?: string;
   toMonth?: string;
   signal?: AbortSignal;
@@ -252,7 +255,8 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
       targets = targets.filter((a) => a.label >= from && a.label <= to);
     }
 
-    const backfillLimit = opts.mode === 'backfill' ? Math.max(10, opts.limit ?? 500) : Infinity;
+    const effectiveCap =
+      opts.mode === 'backfill' && opts.limit && opts.limit > 0 ? opts.limit : Infinity;
     let standardCollected = 0;
     const now = new Date();
     const currentLabel = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -281,8 +285,8 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
       const arch = targets[i];
       const cache = opts.db.getArchiveCache(cleanUser, arch.year, arch.month);
 
-      // On incremental update, skip already-synced past months
-      if (opts.mode === 'update' && arch.label !== currentLabel && cache && cache.gameCount >= 0) {
+      // On incremental update, skip already-synced past months (unless archive has never been fetched)
+      if (opts.mode === 'update' && arch.label !== currentLabel && cache && cache.gameCount > 0) {
         continue;
       }
 
@@ -350,23 +354,74 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
 
       const normalized: StoredGame[] = [];
       for (const raw of rawGames) {
-        const g = normalizeChessComGame(raw, cleanUser);
-        if (!g) continue;
-        if (opts.mode === 'backfill') {
-          if (g.isStandardVariant) {
-            if (standardCollected >= backfillLimit) continue;
-            standardCollected++;
-          } else if (standardCollected >= backfillLimit) {
-            continue;
+        try {
+          const g = normalizeChessComGame(raw, cleanUser);
+          if (!g) continue;
+          if (effectiveCap < Infinity) {
+            if (g.isStandardVariant) {
+              if (standardCollected >= effectiveCap) continue;
+              standardCollected++;
+            } else if (standardCollected >= effectiveCap) {
+              continue;
+            }
           }
+          normalized.push(g);
+        } catch {
+          // Single malformed game must NEVER abort the entire import!
         }
-        normalized.push(g);
       }
 
-      const { inserted, skipped, insertedIds } = opts.db.upsertGames(normalized);
-      totalImported += inserted;
-      totalSkipped += skipped;
-      allInsertedIds.push(...insertedIds);
+      // Persist in 9-game blocks so interrupted imports resume cleanly with zero lost progress!
+      const totalBlocks = Math.max(1, Math.ceil(normalized.length / IMPORT_BATCH_SIZE));
+      for (let b = 0; b < totalBlocks; b++) {
+        if (opts.signal?.aborted) {
+          report({
+            running: false,
+            phase: 'cancelled',
+            archivesTotal: targets.length,
+            archivesDone: i,
+            currentArchive: arch.label,
+            currentBlock: b,
+            totalBlocks,
+            gamesFound: totalFound,
+            gamesImported: totalImported,
+            gamesSkipped: totalSkipped,
+            gamesRemaining: Math.max(0, normalized.length - b * IMPORT_BATCH_SIZE),
+            message: 'Import pausiert — bereits gespeicherte Blöcke bleiben erhalten.',
+          });
+          return {
+            imported: totalImported,
+            skipped: totalSkipped,
+            found: totalFound,
+            cancelled: true,
+            insertedIds: allInsertedIds,
+          };
+        }
+
+        const slice = normalized.slice(b * IMPORT_BATCH_SIZE, (b + 1) * IMPORT_BATCH_SIZE);
+        if (slice.length === 0) continue;
+
+        const { inserted, skipped, insertedIds } = opts.db.upsertGames(slice);
+        totalImported += inserted;
+        totalSkipped += skipped;
+        allInsertedIds.push(...insertedIds);
+
+        const remainingInMonth = Math.max(0, normalized.length - (b + 1) * IMPORT_BATCH_SIZE);
+        report({
+          phase: 'saving',
+          archivesTotal: targets.length,
+          archivesDone: i,
+          currentArchive: arch.label,
+          currentBlock: b + 1,
+          totalBlocks,
+          lastSyncAt: Date.now(),
+          gamesFound: totalFound,
+          gamesImported: totalImported,
+          gamesSkipped: totalSkipped,
+          gamesRemaining: remainingInMonth,
+          message: `Archiv ${arch.label} · Block ${b + 1}/${totalBlocks} gespeichert (${totalImported} neu, ${totalSkipped} vorhanden)…`,
+        });
+      }
 
       opts.db.saveArchiveCache({
         key: `${cleanUser}:${arch.year}/${arch.mm}`,
@@ -379,12 +434,12 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
         gameCount: rawGames.length,
       });
 
-      if (opts.mode === 'backfill' && standardCollected >= backfillLimit) {
+      if (effectiveCap < Infinity && standardCollected >= effectiveCap) {
         break;
       }
 
       if (i < targets.length - 1) {
-        await sleep(220, opts.signal);
+        await sleep(180, opts.signal);
       }
     }
 
@@ -393,6 +448,7 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
       phase: 'done',
       archivesTotal: targets.length,
       archivesDone: targets.length,
+      lastSyncAt: Date.now(),
       gamesFound: totalFound,
       gamesImported: totalImported,
       gamesSkipped: totalSkipped,

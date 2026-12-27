@@ -28,7 +28,8 @@ const api: SigmaDesktopApi = {
   importManualPgn: (rawPgn) => ipcRenderer.invoke('pgn:importManual', rawPgn),
 
   getProfile: (username) => ipcRenderer.invoke('db:getProfile', username),
-  getGames: (username) => ipcRenderer.invoke('db:getGames', username),
+  getGames: (username?: string) => ipcRenderer.invoke('db:getGames', username),
+  searchGames: (query: string, limit?: number) => ipcRenderer.invoke('db:searchGames', query, limit),
   getGameById: (id) => ipcRenderer.invoke('db:getGameById', id),
   deleteGame: (id) => ipcRenderer.invoke('db:deleteGame', id),
   getAnalyses: () => ipcRenderer.invoke('db:getAnalyses'),
@@ -39,6 +40,12 @@ const api: SigmaDesktopApi = {
   setGamePinnedDetailed: (gameId, pinned) =>
     ipcRenderer.invoke('db:setGamePinnedDetailed', gameId, pinned),
   clearAllData: (onlyCurrentUser) => ipcRenderer.invoke('db:clearAll', onlyCurrentUser),
+  disconnectProfile: () => ipcRenderer.invoke('db:disconnectProfile'),
+
+  getNotifications: (limit) => ipcRenderer.invoke('notifications:get', limit),
+  markNotificationRead: (id) => ipcRenderer.invoke('notifications:markRead', id),
+  markAllNotificationsRead: () => ipcRenderer.invoke('notifications:markAllRead'),
+  deleteNotification: (id) => ipcRenderer.invoke('notifications:delete', id),
 
   getOpeningStatsCached: (colorFilter) =>
     ipcRenderer.invoke('openings:stats', colorFilter),
@@ -69,6 +76,8 @@ const api: SigmaDesktopApi = {
   restoreDatabase: () => ipcRenderer.invoke('backup:restoreDb'),
   exportAllJson: () => ipcRenderer.invoke('backup:json'),
   exportPgnFile: (pgn, defaultName) => ipcRenderer.invoke('backup:pgn', pgn, defaultName),
+  exportHtmlFile: (html, defaultName) => ipcRenderer.invoke('backup:html', html, defaultName),
+  exportPdfFromHtml: (html, defaultName) => ipcRenderer.invoke('backup:pdf', html, defaultName),
 
   onImportProgress: (cb) => {
     const handler = (_evt: Electron.IpcRendererEvent, data: any) => cb(data);
@@ -84,6 +93,11 @@ const api: SigmaDesktopApi = {
     const handler = (_evt: Electron.IpcRendererEvent, data: any) => cb(data);
     ipcRenderer.on('event:stockfishStatus', handler);
     return () => ipcRenderer.removeListener('event:stockfishStatus', handler);
+  },
+  onNotificationsChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('event:notificationsChanged', handler);
+    return () => ipcRenderer.removeListener('event:notificationsChanged', handler);
   },
   onDataChanged: (cb) => {
     const handler = (_evt: Electron.IpcRendererEvent, reason?: string) => cb(reason);

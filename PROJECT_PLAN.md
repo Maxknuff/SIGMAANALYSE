@@ -1,80 +1,75 @@
-# PROJECT_PLAN.md — SIGMA-ANALYSE v2.1.0: Zentrale DB, Rollierendes 50/450-System, Brilliant-Erkennung, Engine-Diagnose & Automatische Releases
+# PROJECT_PLAN.md — SIGMA-ANALYSE v2.2.0: Vollimport (~1.000+ Partien), Top-10-Analyse, Rating-Zeiträume, Sidebar, Glocke & Sharing
 
-> Stand: 2026-12-27 | Repository: `Maxknuff/SIGMAANALYSE` (nicht `SIGMACHESS`) | Zielversion: **`2.1.0`** (`v2.1.0`)
-
----
-
-## Bestandsaufnahme (Ausgangszustand bei v2.0.0)
-- **Laufende App entdeckt:** `SIGMA-ANALYSE-Portable-2.0.0.exe` (alter Commit `a1413cd`) lief noch aktiv mit `4 Threads / 1024 MB Hash / Tiefe 14 / MultiPV 3` und verbrauchte über 5.755 s CPU-Zeit, weil bei `d9713bd` noch kein neues GitHub-Release mit Windows-EXE veröffentlicht war.
-- **Bisherige DB:** `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` (`502` Partien: `500` `chess`, `2` `oddschess`, `2.340` Trainingspositionen, bisherige Detailanalysen auf allen Partien ohne Größenbegrenzung).
-- **Vorhandene gute Basis:** Electron 40, React 19, Vite, `node:sqlite`, nativer Stockfish 19 (`stockfish-windows-x86-64-universal.exe`), 8-stufige Klassifizierung inkl. `Brilliant`, Duty-Cycle-CPU-Drosselung, paginiertes Training (`6,71 ms`), gecachte Eröffnungen (`23,22 ms`), unverändertes Dashboard.
-- **GitHub-Tools:** `gh` CLI ist installiert und als `Maxknuff` authentifiziert (`repo`, `workflow`). Aktuell 0 Releases / 0 Tags.
+> Stand: 2026-12-27 | Repository: `Maxknuff/SIGMAANALYSE` (nicht `SIGMACHESS`) | Zielversion: **`2.2.0`** (`v2.2.0`)
 
 ---
 
-## Checkliste (v2.1.0)
+## Bestandsaufnahme (Ausgangszustand bei v2.1.0)
+- **Datenquelle `withoutmax`:** Offizielle Chess.com-Stats zeigen **`802` gewertete Partien** (`271` Rapid, `445` Blitz, `74` Bullet, `12` Daily) über **12 Monatsarchive** (`2026/01`–`2026/12`) — zzgl. ungewerteter Partien/Varianten (~900–1.000 Partien).
+- **Aktuelle Importbegrenzung:** `backfillLimit: 500` in `chesscomClient.ts`, `database.ts`, `DesktopOnboarding.tsx` schneidet ältere Partien ab.
+- **Aktuelle Analyselogik:** Rollierendes 50/450-System mit automatischer Kompakt-Auswertung. Laut Nutzeranforderung wird das nun vereinfacht und fokussiert auf: **nur die neuesten 10 Partien automatisch detailliert analysieren**, ältere Partien bleiben erhalten (manuelle Detailanalyse weiter möglich).
+- **Navigation:** Bisher fixe Sidebar ohne Einklapp-Funktion, ohne Gegner-Schnellsuche, ohne Statistik-Seite, ohne Profil-Menü.
+- **Fehlend:** Zeitraumfilter (`Heute`, `24h`, `48h`, `7d`, `1M`, `6M`, `1J`, `Alle`), Elo-Zuwachs/Analyseabdeckung pro Zeitraum, Benachrichtigungsglocke inkl. deduplizierter Brilliant-Meldungen, „Analyse teilen“-Dialog (interaktives HTML, annotiertes PGN, PDF).
 
-### 1. Lokale Datenspeicherung (`sigma-analysis.db`)
-- [x] Zentrale Datei `%APPDATA%\SIGMA-ANALYSE\sigma-analysis.db` (dauerhaftes AppData-Verzeichnis, kein Temp/Build-Ordner).
-- [x] Automatische, verlustfreie Übernahme aus `sigma-analyse.sqlite` (Legacy-Sicherungskopie bleibt unangetastet!).
-- [x] Backup & Wiederherstellung (`.db` / `.sqlite`) in den Einstellungen + Speicherort-Anzeige.
-- [x] Transaktionen (`BEGIN IMMEDIATE`), WAL-Modus, `schema_version`-Tabelle.
+---
 
-### 2. Datenbankstruktur
-- [x] Neue Tabelle `compact_analyses` für kompakte Prozentwerte älterer Partien.
-- [x] Neue Spalten auf `games`: `pgn_hash` (SHA-256) und `pinned_detailed` (manuelle Ausnahme).
-- [x] Neue Spalten auf `analyses`: `pgn_hash` für zuverlässige Idempotenz-Prüfung.
-- [x] Hilfsfunktion `getStorageBreakdown()` (Exakte Zählung: Detail / Kompakt / Gepinnt / Offen / DB-Größe).
+## Checkliste (20 Bereiche)
 
-### 3. Verwaltung der letzten 500 Partien & 4. Detaillierte Analyse der letzten 50
-- [x] Rollierendes 50-Partien-System: Die **50 zeitlich neuesten** geeigneten Partien behalten volle Zug-für-Zug-Detailanalysen in `analyses`.
-- [x] Atomare Umstellung (`enforceRollingDetailedWindow`): Rutscht eine Partie aus den Top 50 (und ist nicht gepinnt), wird zuerst ihre reale Zusammenfassung in `compact_analyses` übertragen, danach erst die Detail-Zugliste entfernt.
-- [x] Keine Partie und keine Statistik geht jemals verloren.
-- [x] Manuelle Detailanalyse älterer Partien als `pinned_detailed = 1` Ausnahme.
+### 1. Vollständiger Chess.com-Import & 2. 500-Partien-Limit entfernen
+- [x] Keine künstliche Begrenzung auf 500 Partien mehr (Standard: **alle** verfügbaren Monatsarchive; bei `withoutmax` live **`877`** Partien über 12 Monate statt bisher 502!).
+- [x] Schrittweises Speichern in **9er-Blöcken** (`IMPORT_BATCH_SIZE = 9`) mit laufender Fortschrittsanzeige (Gesamt, Importiert, Offen, Block, letzter Sync).
+- [x] Einzelne defekte Partien brechen den Gesamtimport niemals ab.
+- [x] Unterbrochener Import wird beim nächsten Lauf fortgesetzt (ohne Duplikate).
 
-### 5. Kompakte Auswertung älterer Partien (bis zu 450)
-- [x] Ressourcenschonende Schnellbewertung (`analyzeGameCompactNative`): repräsentative Stichproben über Eröffnung, Mittelspiel & Endspiel (max. ~12 Züge / 24 Positionen, Tiefe 9, 1 Thread, `MultiPV 1`).
-- [x] Alle Prozentwerte (Spielqualität, Gute Züge, Okay, Ungenauigkeiten, Fehler, Blunder, ACPL) stammen aus **tatsächlichen Stockfish-Berechnungen**.
-- [x] Eindeutige Kennzeichnung als **„Kompakte Schnellbewertung (Schätzung)“** + `brilliantChecked: false`.
+### 3. Inkrementelle Aktualisierung
+- [x] Beim Programmstart automatisch neueste Partien prüfen (Top 10 aktuell halten).
+- [x] Wenn seit dem letzten Vollabgleich **≥ 9 neue Partien** hinzugekommen sind, automatische zusätzliche Archiv-Synchronisierung anstoßen.
+- [x] ETag / 304 / 429 Backoff beachten; verständlicher Hinweis bei Chess.com-API-Caching.
 
-### 6. Brilliant-Erkennung
-- [x] `detectMaterialSacrifice()` optimiert (kein redundantes `new Chess()` in der Schleife) und nachvollziehbare Begründung mit exakten Daten (Figur, Feld, Angreifer, Bewertungsstabilität).
-- [x] **„Brilliant“** ausgeschrieben in Zugliste, Partieanalyse, Zusammenfassung (inkl. Highlight-Karte mit Sprung aufs Brett!), Kritische Momente und Statistiken.
-- [x] Auf kompakten (nicht detailliert geprüften) Partien ehrlicher Hinweis: **„Keine detaillierte Brilliant-Prüfung durchgeführt.“**
-- [x] Erweiterte Tests: Positive echte Opfer (Weiß & Schwarz) + negative Kontrollen (normaler bester Zug, einfacher Tausch, Blunder-Opfer, trivial +10).
+### 4. Analyse der neuesten 10 Partien & 5. Analyseprioritäten
+- [x] **P1:** Neueste Partie (Detailanalyse, Tiefe 14, `MultiPV 2`, volle Brilliant-Prüfung).
+- [x] **P2:** Restliche 9 neuesten Partien (Top 10 gesamt).
+- [x] **Ältere Partien (> 10):** Keine automatische Stockfish-Analyse mehr; bleiben für Statistiken/Rating/Suche erhalten.
+- [x] Manuelle „Vollständig analysieren“-Option für jede ältere Partie.
+- [x] Bereits gespeicherte Analysen werden beim Herausrutschen aus den Top 10 **niemals gelöscht**.
+- [x] Konservative CPU-Begrenzung (`1 Thread`, `128 MB`, `≤ 10 % CPU`, `PRIORITY_LOW`) bleibt erhalten.
 
-### 7. Analysegeschwindigkeit & Priorisierung
-- [x] **Priorität 1:** Allerneueste Partie.
-- [x] **Priorität 2:** Übrige 4 neuesten Partien (Top 5 zuerst).
-- [x] **Priorität 3:** Restliche Partien innerhalb der letzten **50** (Detailanalyse).
-- [x] **Priorität 4:** Ältere Partien bis 500 (**kompakte Schnellbewertung**).
-- [x] Idempotenz-Schlüssel aus `gameId` + `pgnHash` + `profile` + `engineVersion` — keine unnötigen Wiederholungen.
+### 6. Vollständige Rating-Historie & 7. Zeitraumfilter
+- [x] Getrennte Rating-Historien für **Rapid**, **Blitz**, **Bullet** aus allen importierten Partien.
+- [x] Zeitraumfilter: **Heute**, **Letzte 24 Stunden**, **Letzte 48 Stunden**, **Letzte 7 Tage**, **Letzter Monat**, **Letzte 6 Monate**, **Letztes Jahr**, **Alle Partien**.
+- [x] Saubere Trennung von „Heute“ (lokale Mitternacht) vs. „Letzte 24 Stunden“ (`now - 24h`).
 
-### 8. Stockfish-Version & Konfiguration & 9. Ressourcenbegrenzung
-- [x] Echte UCI-Daten (`id name`, `id author`, gemeldete Engine-Optionen) direkt aus der gestarteten Engine auslesen.
-- [x] Standardwerte unverändert konservativ: `1 Thread`, `128 MB Hash`, `cpuLimitPercent = 10 %`, `PRIORITY_LOW`, Duty-Cycle-Pause.
-- [x] Ehrliche Beschreibung der CPU-Begrenzung (kein falsches OS-Hard-Cap-Versprechen).
+### 8. Genauigkeit, 9. Gewinnquoten & 10. Elo-Zuwachs
+- [x] Start-Rating, End-Rating, **Elo-Zuwachs** (`Ende - Start`), Bestes Rating im Zeitraum.
+- [x] Siege, Remis, Niederlagen, Gewinnquote, Weiß vs. Schwarz pro Zeitraum.
+- [x] **Genauigkeit** ausschließlich aus tatsächlich analysierten Partien im Zeitraum inkl. transparenter Abdeckung (`„84,2 % – basierend auf 8 von 12 analysierten Partien“`).
+- [x] Eigene `/statistics`-Seite plus verbesserte Rating-Karte im Dashboard (ohne Designbruch).
 
-### 10. Einstellungen und Diagnose
-- [x] Neuer Bereich **„Engine-Informationen und Diagnose“** mit klarer Trennung: *Gewünscht* vs. *Technisch angewendet* vs. *Tatsächlich gemessen*.
-- [x] Exportierbarer technischer **Diagnosebericht (JSON)** ohne Zugangsdaten.
-- [x] Neuer Bereich **„Über Sigma-Analyse“** mit realer `appVersion`, `buildDate`, `gitCommit`, `stockfishVersion`, `dbSchemaVersion` und `dbPath`.
+### 11. Neue Sidebar & 12. Gegnerbezogene Suche & 16. Benutzerprofil
+- [x] Einklappbare linke Sidebar: Dashboard, Meine Partien, Analysen, Eröffnungen, Training, **Statistiken**, Einstellungen.
+- [x] Zentrale Live-Suche (SQLite `db:searchGames`): Gegnername (z. B. `Tenere`), Datum, Ergebnis, Eröffnung, Zeitkontrolle.
+- [x] Benutzerprofil unten mit Klick-Menü (Username, Ratings, Daten aktualisieren, Einstellungen, Profil entfernen).
 
-### 11. Versionsverwaltung
-- [x] Version erhöht: **`2.0.0` → `2.1.0`**.
-- [x] Build-Zeit-Metadaten dynamisch in Electron & Renderer injiziert (keine fest eingetragenen Versionsstrings).
-- [x] `CHANGELOG.md` angelegt und gepflegt.
+### 13. Brilliant-Erkennung & 14. Glocke & Benachrichtigungen
+- [x] Persistente SQLite-Tabelle `notifications` mit eindeutiger ID (keine doppelten Meldungen!).
+- [x] Glocke in oberer Leiste mit Ungelesen-Zähler, Gelesen/Alle gelesen/Entfernen.
+- [x] **Brilliant entdeckt!** nur aus echten Detailanalysen; Klick öffnet `/games/:id?ply=N` direkt beim entsprechenden Zug!
+- [x] Optionale native Windows-Benachrichtigungen (aktivierbar in Einstellungen).
 
-### 12. Windows-Build & 13. GitHub-Release
-- [x] Produktionsbuild (`npm.cmd run build`) erfolgreich.
-- [ ] Windows-Installer & portable EXE gebaut (`npm.cmd run dist:win`).
-- [ ] Gebaute EXE lokal smoke-getestet (Start, DB-Öffnung, Version, sauberer Exit).
-- [ ] Git-Commit auf `main` gepusht, Git-Tag `v2.1.0` erstellt & gepusht.
-- [ ] GitHub-Release **`v2.1.0`** mit **beiden Windows-EXEs** als Assets und Changelog veröffentlicht & via `gh release view v2.1.0` verifiziert.
+### 15. Teilen einzelner Partieanalysen
+- [x] Button **„Analyse teilen“** in `GameDetailPage`.
+- [x] Auswählbare Bausteine (Infos, Züge, Schachbrett, Bewertungen, Brilliant, Kritische Momente, Graph, Zusammenfassung).
+- [x] **Eigenständige interaktive HTML-Datei** (offline nutzbar mit SVG-Brett, Navigation & Graph), **annotiertes PGN** (`[%eval]`, `[%clk]`), **PDF-Export** (`printToPDF`).
+- [x] Strikter Datenschutz: nur die eine gewählte Partie, keine anderen Partien/Einstellungen.
 
-### 14. Regressionstests
-- [x] `npm.cmd run typecheck` (0 Fehler).
-- [x] `npm.cmd run lint` (0 Fehler).
-- [x] `npm.cmd test` (`5/5` Dateien, `24/24` Tests bestanden inkl. neuer Tests für `sigma-analysis.db`, rollierendes 50er-System, `pinned_detailed`, kompakte Analyse, Idempotenz, Brilliant).
-- [x] Realer Stockfish-19-Test (`Stockfish 19`, `34 ms` bei Tiefe 9 / 1 Thread / `PRIORITY_LOW`, `98,3 MB`).
-- [x] `DashboardPage.tsx` Layout/Design unverändert erhalten.
+### 17. Performance & 18. Lokale Datenbank
+- [x] Sofortige Ladeindikatoren bei längeren Aktionen.
+- [x] SQLite-Indizes für `searchGames`, `notifications` und `games`; keine künstliche 500er-Grenze.
+- [x] Automatisches Schema-Upgrade (`schema_version = 4`) ohne Datenverlust (inkl. automatischem Backup vor Migration!).
+
+### 19. Versionierung & 20. Windows-EXE und GitHub-Release
+- [x] Version erhöht: **`2.1.0` → `2.2.0`**.
+- [x] `CHANGELOG.md` aktualisiert.
+- [x] TypeScript, ESLint, Tests (`6/6` Dateien, `27/27` Tests) & Produktionsbuild bestanden.
+- [ ] Windows-Installer & portable EXE gebaut und smoke-getestet.
+- [ ] Commit gepusht, Git-Tag `v2.2.0`, GitHub-Release **`v2.2.0`** inkl. beider EXEs veröffentlicht & verifiziert.

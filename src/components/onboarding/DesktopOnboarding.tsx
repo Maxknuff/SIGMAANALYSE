@@ -5,7 +5,6 @@ import { useDesktop } from '@/components/providers/DesktopProvider';
 export const DesktopOnboarding: React.FC = () => {
   const { connectProfile, importProgress, cancelImport, stockfishStatus } = useDesktop();
   const [username, setUsername] = useState('');
-  const [limit, setLimit] = useState(500);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -19,7 +18,8 @@ export const DesktopOnboarding: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      await connectProfile(clean, limit);
+      // 0 = import ALL available Chess.com games (no 500-game limit!)
+      await connectProfile(clean, 0);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verbindung fehlgeschlagen.');
     } finally {
@@ -35,12 +35,13 @@ export const DesktopOnboarding: React.FC = () => {
         </div>
 
         <h1 className="mt-4 text-3xl font-bold tracking-tight sm:text-4xl">
-          Deine letzten 500 Partien — automatisch analysiert.
+          Alle deine Partien — Top 10 gründlich analysiert.
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Gib deinen öffentlichen Chess.com-Benutzernamen ein. SIGMA-ANALYSE lädt dein Profil,
-          importiert die neuesten {limit} Partien in deine lokale SQLite-Datenbank und startet
-          automatisch die Hintergrundanalyse mit der nativen Stockfish-19-Engine.
+          Gib deinen öffentlichen Chess.com-Benutzernamen ein. SIGMA-ANALYSE importiert
+          <strong> alle verfügbaren Partien</strong> in deine lokale SQLite-Datenbank (ohne
+          500-Partien-Limit) und analysiert automatisch deine <strong>10 neuesten Partien</strong>{' '}
+          mit der nativen Stockfish-19-Engine.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-7 space-y-4">
@@ -72,24 +73,9 @@ export const DesktopOnboarding: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--text-secondary)]">
-            <span className="font-medium">Rückwirkender Erstimport:</span>
-            {[100, 250, 500].map((val) => (
-              <button
-                key={val}
-                type="button"
-                disabled={submitting}
-                onClick={() => setLimit(val)}
-                className={`rounded-full px-3.5 py-1 font-semibold transition ${
-                  limit === val
-                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                    : 'bg-slate-900/6 hover:bg-slate-900/10 dark:bg-white/10'
-                }`}
-              >
-                Letzte {val} Partien
-              </button>
-            ))}
-          </div>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Vollständiger Archiv-Import erfolgt schrittweise in 9er-Blöcken und kann jederzeit pausiert & fortgesetzt werden.
+          </p>
 
           {error && (
             <div className="rounded-2xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300">

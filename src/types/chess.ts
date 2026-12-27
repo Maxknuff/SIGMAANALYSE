@@ -358,20 +358,22 @@ export interface StoredProfileRecord {
 
 export interface AppSettings {
   username: string;
-  backfillLimit: number; // default 500
+  backfillLimit: number; // Legacy field kept for compatibility; 0 = unlimited (all available games)
   autoMode: 'watch_new' | 'backfill_then_watch';
   autoCheckNewGames: boolean;
   autoCheckIntervalMinutes: number;
   minimizeToTray: boolean;
   launchAtStartup: boolean; // default false!
-  enableDeepPass: boolean; // Phase 3 low-priority deep analysis
+  desktopNotifications: boolean; // Optional native Windows toast notifications
+  sidebarCollapsed: boolean; // Collapsible left sidebar preference
+  enableDeepPass: boolean; // Optional deeper pass on top 10
   engineIntensity: EngineIntensity;
   resourceProfile: ResourceProfile;
   cpuLimitPercent: number; // Target % of TOTAL logical PC CPU capacity (default 10%)
   engineThreads: number; // Default 1!
   engineHashMb: number; // Default conservative (e.g. 128 MB)
-  engineDepth: number; // Deep/manual target depth
-  quickDepth: number; // Phase 1 & 2 quick pass depth (default 10)
+  engineDepth: number; // Detailed target depth (top 10)
+  quickDepth: number; // Fast pass depth
   engineMoveTimeMs: number;
   multiPv: number;
   boardTheme: BoardTheme;
@@ -380,6 +382,54 @@ export interface AppSettings {
   showBestMoveArrow: boolean;
   includeVariantsByDefault: boolean;
   theme: 'system' | 'light' | 'dark';
+}
+
+export type NotificationKind =
+  | 'brilliant'
+  | 'import'
+  | 'analysis_done'
+  | 'analysis_error'
+  | 'update'
+  | 'info';
+
+export interface AppNotification {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  gameId?: string;
+  ply?: number;
+  moveLabel?: string;
+  opponentName?: string;
+  dateIso?: string;
+  read: boolean;
+  createdAt: number;
+}
+
+export interface GameSearchHit {
+  id: string;
+  opponentName: string;
+  dateIso: string;
+  result: GameResult;
+  userColor: PlayerColor;
+  timeClass: TimeClass;
+  eco: string;
+  openingName: string;
+  userRating: number | null;
+  opponentRating: number | null;
+  analyzed: boolean;
+  brilliantCount?: number;
+}
+
+export interface ShareOptions {
+  includeInfo: boolean;
+  includeBoard: boolean;
+  includeMoves: boolean;
+  includeEvals: boolean;
+  includeBrilliants: boolean;
+  includeCritical: boolean;
+  includeGraph: boolean;
+  includeSummary: boolean;
 }
 
 export interface TrainerExpectedMove {
@@ -554,6 +604,9 @@ export interface ImportProgress {
   archivesTotal: number;
   archivesDone: number;
   currentArchive: string;
+  currentBlock?: number;
+  totalBlocks?: number;
+  lastSyncAt?: number;
   gamesFound: number;
   gamesImported: number;
   gamesSkipped: number;
