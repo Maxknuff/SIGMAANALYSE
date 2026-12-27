@@ -14,15 +14,20 @@
   - Neue Testsuite `tests/v230Stability.test.ts` (1.050 Partien über 12 Archive, Abbruch & Recovery bei ~520 ohne Duplikate, HTTP `429`/`500`/`502`/JSON-/Netzwerkfehler, fehlerhafte PGNs, ZIP/CRC32, Feedback-CRUD).
 
 ## 2. Wo wurde aufgehört?
-- **Offene Aufgabe:** `REL-004` (`[~\ IN_PROGRESS]`).
-- `v2.3.0` Änderungen sind lokal alle getestet, aber noch **nicht committet/gebaut/released**.
+- **Alle Aufgaben bis einschließlich `REL-004` sind abgeschlossen (`[x] DONE`).**
+- Veröffentlichtes Release: **`v2.3.0`** (Tag auf `0c0e5bd`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.3.0
+  - `SIGMA-ANALYSE.Setup.2.3.0.exe` (`110.932.972` B)
+  - `SIGMA-ANALYSE-Portable-2.3.0.exe` (`100.445.793` B)
+- **Keine uncommitteten Änderungen nach diesem Checkpoint.**
 
-## 3. Verifizierte Ergebnisse (bereits bestanden!)
+## 3. Verifizierte Ergebnisse (alle bestanden!)
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
 - `npm.cmd test` → `7/7` Dateien, **`30/30` Tests bestanden** (`5,93 s`)
-- `npm.cmd run build` → Exit 0 (`v2.3.0`)
+- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.3.0`, Portable `2.3.0`, Unpacked `2.3.0.0`)
+- Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie): `schema_version = 5`, `.legacy-backup` & `logs\sigma-analyse.log` erstellt, alle Tabellen vorhanden, **`877/877`** Partien (`opponent_name` 100 %), **`4.167`** Trainingskarten, **`39`** Detailanalysen erhalten, Einstellungen auf `1 Thread / 128 MB / 10 % CPU / importMode: "all"`.
 - Live-API-Benchmark (`withoutmax`, temporäre DB): **`877/877`** Partien in `34.664 ms`, `12/12` Archive fertig, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB; 2. Lauf: `0` neu / `687` übersprungen (`2026/12` HTTP `304`), `0` Duplikate.
+- `gh release view v2.3.0` → beide `.exe`-Assets verifiziert.
 
 ## 4. Zuletzt bearbeitete / neue Dateien
 - Neu: `electron/logger.ts`, `electron/zipBuilder.ts`, `src/pages/FeedbackPage.tsx`, `tests/v230Stability.test.ts`.

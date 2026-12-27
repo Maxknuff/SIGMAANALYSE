@@ -91,9 +91,9 @@
 - [x] `DONE` **REL-001**: GitHub-Release **`v2.1.0`** veröffentlicht.
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** gepusht (`6e6101c`).
 - [x] `DONE` **REL-003**: GitHub-Release **`v2.2.0`** veröffentlicht.
-- [~] `IN_PROGRESS` **REL-004**: **`v2.3.0`** committen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.3.0` setzen & als GitHub-Release veröffentlichen.
-  - [ ] Commit & Push auf `origin/main`
-  - [ ] `npm.cmd run dist:win` (`Setup 2.3.0.exe` + `Portable-2.3.0.exe`)
-  - [ ] Isolierter EXE-Smoke-Test mit Kopie der realen DB (`schema_version = 5`, neue Tabellen, PE-Version `2.3.0`)
-  - [ ] Git-Tag `v2.3.0` gepusht
-  - [ ] GitHub-Release `v2.3.0` inkl. beider EXEs veröffentlicht & via `gh release view v2.3.0` verifiziert
+- [x] `DONE` **REL-004**: **`v2.3.0`** committen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.3.0` setzen & als GitHub-Release veröffentlichen.
+  - [x] Commit & Push auf `origin/main` (`0c0e5bd`)
+  - [x] `npm.cmd run dist:win` (`Setup 2.3.0.exe` `110.932.972` B, `Portable-2.3.0.exe` `100.445.793` B)
+  - [x] Isolierter EXE-Smoke-Test mit Kopie der realen DB (`schema_version = 5`, `.legacy-backup`, `logs\sigma-analyse.log`, `877/877` Partien, `4.167` Karten, `39` Detailanalysen, PE-Version `2.3.0`)
+  - [x] Git-Tag `v2.3.0` gepusht (`0c0e5bd`)
+  - [x] GitHub-Release `v2.3.0` inkl. beider EXEs veröffentlicht & via `gh release view v2.3.0` verifiziert
