@@ -1,0 +1,38 @@
+# DECISIONS.md — Architekturentscheidungen & Ersetzungen (`SUPERSEDED`)
+
+Dieses Protokoll dokumentiert größere Richtungsänderungen, damit keine veralteten Anforderungen versehentlich neu umgesetzt werden.
+
+---
+
+## DEC-001: Web/Vercel → Local-First Windows-Desktop (Electron 40)
+- **Ersetzt:** Ursprüngliche Web/Vercel-Planung (Commit `8a6c065`)
+- **Grund:** Eine Browser-Seite kann im Hintergrund bei geschlossenem Tab nicht dauerhaft mit maximaler lokaler Engine-Leistung rechnen. Auf diesem Windows-PC sind Node.js/Electron verfügbar, jedoch kein Rust/MSVC-Toolchain (deshalb Electron 40 + `node:sqlite` + nativer Stockfish 19 statt Tauri 2).
+- **Status:** Aktiv seit `v2.0.0`.
+
+## DEC-002: Aggressive CPU-Defaults → 1 Thread / 128 MB / ≤ 10 % Duty-Cycle
+- **Ersetzt:** Frühere `balanced`-Voreinstellung (`4 Threads`, `1024 MB Hash`, `MultiPV 3`, ungedrosselt).
+- **Grund:** Verbrauchte bis zu `100 %` CPU-Spitzen auf 8 Kernen und störte den normalen PC-Betrieb.
+- **Neue Lösung:** Standardmäßig `1 Thread`, `128 MB Hash`, `PRIORITY_LOW` (`BELOW_NORMAL`) und exakte Duty-Cycle-Pause zwischen Stellungen (Ziel: `≤ 10 %` Gesamt-PC-CPU). Profil `Maximal` bleibt als explizites Opt-in verfügbar.
+- **Status:** Aktiv seit `d9713bd` / `v2.1.0`.
+
+## DEC-003: 500-Partien-Importlimit → Vollständiger Import in 9er-Blöcken (`IMP-002`)
+- **Ersetzt:** `IMP-OLD-500` (`backfillLimit: 500`)
+- **Grund:** Das Chess.com-Profil `withoutmax` besitzt live **`877` Partien** (`873` Standard + `4` Varianten); das 500-Limit schnitt `375` reale Partien ab und verfälschte langfristige Rating-Historien.
+- **Neue Lösung:** Import aller verfügbaren Monatsarchive in **9er-Blöcken** (`IMPORT_BATCH_SIZE = 9`) mit Wiederaufnahme & inkrementellem Catch-up bei ≥ 9 neuen Partien.
+- **Status:** Aktiv seit `v2.2.0` (`6e6101c`).
+
+## DEC-004: 500-Partien- bzw. 50/450-Analyse → Fokus auf Top 10 Detailanalyse (`ANA-001`)
+- **Ersetzt:** `ANA-OLD-500` (500 Partien automatisch analysieren) und `ANA-OLD-50-450` (rollierendes Löschen alter Zuglisten nach 50 + automatische Kompakt-Analyse von 450 Partien).
+- **Grund:** Hunderte ältere Partien automatisch zu analysieren kostet zu viel Rechenzeit und bringt im Alltag wenig Mehrwert. Zudem sollten bestehende Detailanalysen älterer Partien nicht automatisch gelöscht werden.
+- **Neue Lösung:** Automatische Stockfish-Detailanalyse (`MultiPV ≥ 2`, solide Tiefe) **nur für die 10 neuesten** geeigneten Partien (`DETAILED_WINDOW_LIMIT = 10`). Ältere Partien bleiben vollständig für Statistiken/Ratings/Suche erhalten, vorhandene Analysen werden nie gelöscht, und jede ältere Partie lässt sich manuell detailliert analysieren.
+- **Status:** Aktiv seit `v2.2.0` (`6e6101c`).
+
+## DEC-005: Zentrale Datenbank `sigma-analysis.db` + Schema-Versionierung + Vorab-Backup
+- **Ersetzt:** Alter Dateiname `sigma-analyse.sqlite`.
+- **Grund:** Klare Benennung, sichere Migrationen über `schema_meta` (`schema_version = 4`), automatisches `.legacy-backup` bzw. `.pre-v4.bak` vor jeder Schema-Änderung.
+- **Status:** Aktiv seit `v2.1.0` / erweitert in `v2.2.0`.
+
+## DEC-006: Pflicht-Release-Artefakt bei jedem GitHub-Update
+- **Grund:** Quellcode-Commits ohne aktualisierte Windows-EXE ließen Nutzer auf veralteten Builds (`v2.0.0` mit 4 Threads!).
+- **Regel:** Jedes offizielle Update erhöht `package.json`-Version, pflegt `CHANGELOG.md`, baut Installer + Portable EXE, smoke-testet sie und lädt beide auf GitHub Releases hoch.
+- **Status:** Aktiv seit `v2.1.0`.
