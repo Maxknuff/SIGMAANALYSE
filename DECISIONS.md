@@ -57,3 +57,8 @@ Dieses Protokoll dokumentiert größere Richtungsänderungen, damit keine veralt
 - **Grund:** Chess.com veröffentlicht Rating-Änderungen in `/pub/player/{username}/stats` oft schneller als neue Partien in den Monatsarchiven.
 - **Neue Lösung:** Minimal-invasive Erweiterung (`electron/eloWatcher.ts`, Integration in `backgroundWorker.ts` & `main.ts`) ohne Änderung von UI/Statistiken/Training/Eröffnungen: `90s`-Poll, getrennte Überwachung von `rapid`/`blitz`/`bullet`, persistenter Pending-Status in `kv_settings` (`elo_sync_state`), Retry-Backoff (`30s–180s`), eindeutige Partienidentifikation über echte PGN-Daten, sofortige Prioritätsanalyse (`phase: 1, priority: 3500`) mit Duplikatschutz und unveränderten CPU-Grenzen.
 - **Status:** Aktiv seit `v2.5.0`.
+
+## DEC-011: JSON- + PGN-Archivabgleich & einheitlicher Sync-Dienst (`BUG-001`–`BUG-010`)
+- **Grund:** Live reproduziert bei `withoutmax`: Chess.com's JSON-Archiv (`/games/2026/12`, 191 Partien) hing hinter dem offiziellen PGN-Archiv (`/games/2026/12/pgn`, 192 Partien inkl. `tymon301017`) zurück. Zudem liefen „Profil aktualisieren“ und „Neue Partien prüfen“ über getrennte Codepfade, und manuelle Prüfungen nutzten bedingtes `304`-Caching.
+- **Neue Lösung:** Beide Buttons nutzen exakt denselben Sync-Dienst (`checkNewGamesFromChessCom(..., forceRefresh: true)`). Bei `update`/`latest`-Prüfungen des aktuellen Monats wird zusätzlich das offizielle `/pgn`-Archiv abgeglichen (selbst bei JSON `HTTP 304`), Elo-Änderungen sind nur ein zusätzlicher Hinweis (keine Bedingung!). `upsertGames()` verhindert Duplikate zwischen `cc:<numeric-url>`, `cc:<uuid-link>` und `pgn:<hash>` via ID/URL/Zug-Fingerprint.
+- **Status:** Aktiv seit `v2.5.1`.

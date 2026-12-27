@@ -2,6 +2,27 @@
 
 Alle wesentlichen Änderungen an **SIGMA-ANALYSE** (`Maxknuff/SIGMAANALYSE`) werden hier versioniert dokumentiert.
 
+## [2.5.1] — 2026-12-27
+
+### Kritischer Bugfix (Chess.com-Partienerkennung)
+- **Live reproduzierte Ursache behoben**: Das JSON-Monatsarchiv der Chess.com-API (`/games/YYYY/MM`) kann hinter dem offiziellen PGN-Archiv (`/games/YYYY/MM/pgn`) zurückhängen (live reproduziert bei `withoutmax`: **191** Partien im JSON vs. **192** im PGN-Archiv inkl. `withoutMax` vs. `tymon301017`). Bei Aktualisierungen des aktuellen Monatsarchivs gleicht `electron/chesscomClient.ts` nun automatisch auch das offizielle `/pgn`-Archiv ab — selbst wenn JSON `HTTP 304` zurückliefert.
+- **„Profil aktualisieren“ und „Neue Partien prüfen“ vereinheitlicht**:
+  - Bisher aktualisierte „Profil aktualisieren“ (`chesscom:refreshProfile`) Partien nur indirekt bei einer erkannten Elo-Veränderung, während „Neue Partien prüfen“ (`chesscom:import` mit `mode: 'update'`) einen getrennten Codepfad ohne Profilabgleich und mit bedingtem `304`-Caching nutzte.
+  - Beide Funktionen verwenden nun exakt denselben zuverlässigen Synchronisierungsdienst (`queueManager.checkNewGamesFromChessCom(..., forceRefresh: true)`): aktualisiert Profil, Ratings **und** neueste Partien (JSON + PGN-Abgleich, ohne veralteten ETag beim manuellen Klick).
+- **Partienerkennung unabhängig von Elo-Änderungen**:
+  - Neu importierte Partien werden immer sofort mit höchster Priorität (`phase: 1, priority: 3500`) eingereiht — egal ob sich das Rating verändert hat oder nicht. Eine Elo-Veränderung bleibt ein zusätzlicher Auslöser für verzögert veröffentlichte Partien.
+- **Endpoint-übergreifender Duplikatschutz (`electron/database.ts`)**:
+  - Verhindert doppelte Einträge zwischen Chess.com-JSON (`cc:<numeric-url>`), offiziellem `/pgn`-Archiv (`cc:<uuid-link>`) und manuell eingefügten PGNs (`pgn:<hash>`) über exakte ID/URL sowie Spieler/Zeitkontrolle/Zeitfenster/Zug-Fingerprint.
+- **Ehrliche Diagnosemeldungen & Logs**:
+  - Ersetzt die missverständliche Meldung *„Gesamthistorie vollständig synchronisiert (2 Archive, 0 neu, 0 vorhanden)“* bei Update-Prüfungen durch präzise Angaben je Archiv (`HTTP 200` / `304` / `+PGN`, geprüft, neu, bereits gespeichert).
+- **Teardown-Fix (`electron/backgroundWorker.ts`)**:
+  - Guard in `startLoop()` (`catch`-Block) verhindert `Error: database is not open` beim Schließen während laufender Stockfish-Analysen.
+
+### Tests
+- Neue Pflicht-Testsuite `tests/v251SyncBugfix.test.ts` (alle 12 Szenarien inkl. verzögertem JSON-Archiv + PGN-Fallback, Elo-unabhängiger Erkennung, Endpoint-übergreifender Deduplizierung, `forceRefresh` ohne `If-None-Match` und beider Zeitkontrollen/Farben).
+
+---
+
 ## [2.5.0] — 2026-12-27
 
 ### Neu (Automatische Partieerkennung über Elo-Veränderungen)

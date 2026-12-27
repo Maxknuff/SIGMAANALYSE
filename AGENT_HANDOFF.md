@@ -3,28 +3,31 @@
 > **Ziel:** Jede neue Agent-Sitzung ohne Gesprächsverlauf soll exakt an diesem Punkt weitermachen können.
 
 ## 1. Was wurde zuletzt gemacht?
-- Update **`SIGMA-ANALYSE v2.5.0`** (gezielte Implementierung ausschließlich für automatische Partieerkennung über Elo-Veränderungen; keinerlei Änderungen an Dashboard, Statistiken, Training oder Eröffnungen):
-  - Neu: `electron/eloWatcher.ts` (`extractRatingSnapshot`, `detectEloChanges`, `recordStatsAndDetectEloChange`, `selectNewEligibleGamesNewestFirst`, persistentes `elo_sync_state` in SQLite `kv_settings`).
-  - Integriert in `electron/backgroundWorker.ts` (`eloPollTimer` alle `90s` bzw. `30s`-Retry-Check, `pollRatingsForChanges`, `handleExternalStatsUpdate`, erweiterte `checkNewGamesFromChessCom` inkl. Recovery nach Neustart & verzögerten Archiven, dezente Status-/Glockenmeldungen).
-  - Einzeilige Anbindung in `electron/main.ts` (`chesscom:refreshProfile` → `queueManager.handleExternalStatsUpdate(rec.stats)`).
-  - Neue Testsuite: `tests/v250EloWatcher.test.ts` (alle 9 Pflichtszenarien bestanden).
+- Kritischer Bugfix **`SIGMA-ANALYSE v2.5.1`** (`BUG-001`–`BUG-009`):
+  - **Live reproduzierte Ursache**: Chess.com's JSON-Archiv `/games/2026/12` (191 Partien) hing hinter dem offiziellen PGN-Archiv `/games/2026/12/pgn` (192 Partien inkl. `withoutMax` vs. `tymon301017`) zurück!
+  - `electron/chesscomClient.ts`: Neuer offizieller `/pgn`-Abgleich (`parseMonthlyPgnArchiveToRawGames` + `fetchMonthlyPgnArchiveGames`) bei `update`/`latest`-Prüfungen des aktuellen Monats (auch bei JSON `HTTP 304`), `forceRefresh: true` umgeht bedingte ETag-Header bei manuellen Klicks, ehrliche Archiv-Diagnosemeldungen statt *„Gesamthistorie vollständig synchronisiert“*.
+  - `electron/database.ts`: Endpoint-übergreifender Duplikatschutz (`findMatchingDuplicateGameId`) verhindert doppelte Einträge zwischen `cc:<numeric>`, `cc:<uuid>` und `pgn:<hash>` über ID/URL + Spieler/Zeitkontrolle/Zeitfenster/Zug-Fingerprint.
+  - `electron/backgroundWorker.ts` & `electron/main.ts` & `src/components/providers/DesktopProvider.tsx` & `src/types/ipc.ts`: Beide Buttons (**„Profil aktualisieren“** & **„Neue Partien prüfen“**) nutzen nun denselben Sync-Dienst (`checkNewGamesFromChessCom(false, false, true)`). Neue Partien werden **unabhängig von Elo-Änderungen** erkannt & sofort priorisiert eingereiht. Zudem Shutdown-Guard im `startLoop()`-`catch`.
+  - Neue Testsuite: `tests/v251SyncBugfix.test.ts`.
 
 ## 2. Wo wurde aufgehört?
-- **Alle Aufgaben bis einschließlich `ELO-001`–`ELO-008` und `REL-006` sind abgeschlossen (`[x] DONE`).**
-- Veröffentlichtes Release: **`v2.5.0`** (Tag auf `c0448c5`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.0
-  - `SIGMA-ANALYSE.Setup.2.5.0.exe` (`110.938.384` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE.Setup.2.5.0.exe
-  - `SIGMA-ANALYSE-Portable-2.5.0.exe` (`100.444.297` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE-Portable-2.5.0.exe
+- **`BUG-001`–`BUG-009`, `typecheck`, `lint`, `test` (`10/10` Dateien, `40/40` Tests) und Live-Proof (`withoutMax vs tymon301017` erkannt & importiert, 2. Lauf `0` Duplikate) sind bestanden.**
+- **Offen (`BUG-010`):** Commit & Push, `npm.cmd run dist:win`, Smoke-Test, Git-Tag `v2.5.1`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
-- `npm.cmd test` → `9/9` Dateien, **`37/37` Tests bestanden** (`6,45 s`)
-- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.5.0`, Portable `2.5.0`, Unpacked `2.5.0.0`, Commit `c0448c5`)
-- Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie): `elo_sync_state` live befüllt (`rapid: 838`, `blitz: 895`, `bullet: 664`), `CloseMainWindow()` → `Exited=True`, `ExitCode=0`, **`0` Restprozesse**, `WAL = 0`, `878/42/4167` erhalten, **`0` Log-Fehler**.
-- `gh release view v2.5.0` → beide `.exe`-Assets verifiziert.
+- `npm.cmd test` → `10/10` Dateien, **`40/40` Tests bestanden** (`6,38 s`)
+- Live-Proof (DB-Kopie ohne `pgn:b84ecfa0`):
+  - Lauf 1: **`1 neue Partie erkannt und importiert`** (`cc:https://www.chess.com/game/live/94b37aee-0231-11f2-abce-4e823d01000f`, `withoutMax vs tymon301017`, `903 vs 875`, `blitz`, `82 Plies`, `hasPgn: true`).
+  - Lauf 2: `0 neu / 193 vorh.`, `statusReason: "up_to_date"`, `DB final count: 879`.
 
 ## 4. Nächster konkreter Arbeitsschritt
-- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.5.0`.
+1. Alle Änderungen committen & auf `origin/main` pushen.
+2. `npm.cmd run dist:win` ausführen (`Setup 2.5.1.exe` + `Portable-2.5.1.exe`).
+3. Isolierten Smoke-Test auf DB-Kopie ausführen.
+4. Git-Tag `v2.5.1` setzen & pushen, GitHub-Release `v2.5.1` mit beiden EXEs veröffentlichen und verifizieren.
+5. `BUG-010` auf `[x] DONE` setzen und finalen Checkpoint committen & pushen.
 
 ## 6. Umgebungshinweise
 - Windows, **PowerShell 5.1** (`npm.cmd`/`npx.cmd`, `;` statt `&&`).

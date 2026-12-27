@@ -8,14 +8,16 @@ import type {
   StoredProfileRecord,
 } from '@/types/chess';
 import {
+  extractPgnHeaders,
   normalizeChessComGame,
+  splitMultiPgn,
   type ChessComArchiveGameRaw,
 } from '@/lib/chess/pgnParser';
 import type { LocalDatabase } from './database';
 import type { AppLogger } from './logger';
 
 const BASE_URL = 'https://api.chess.com/pub';
-const USER_AGENT = 'SIGMA-ANALYSE/2.3 (https://github.com/Maxknuff/SIGMAANALYSE; personal desktop chess analyzer)';
+const USER_AGENT = 'SIGMA-ANALYSE/2.5.1 (https://github.com/Maxknuff/SIGMAANALYSE; personal desktop chess analyzer)';
 const USERNAME_REGEX = /^[a-zA-Z0-9_-]{2,40}$/;
 export const IMPORT_BATCH_SIZE = 9;
 
@@ -222,11 +224,114 @@ function parseArchiveUrl(url: string): { year: number; month: number; mm: string
   return { year: Number(match[1]), month: Number(match[2]), mm: match[2], label: `${match[1]}-${match[2]}` };
 }
 
+export function parseMonthlyPgnArchiveToRawGames(pgnText: string): ChessComArchiveGameRaw[] {
+  const blocks = splitMultiPgn(pgnText);
+  const out: ChessComArchiveGameRaw[] = [];
+  for (const block of blocks) {
+    const h = extractPgnHeaders(block);
+    const whiteName = h.White?.trim();
+    const blackName = h.Black?.trim();
+    if (!whiteName || !blackName) continue;
+
+    const parseElo = (val?: string): number | undefined => {
+      if (!val) return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+    };
+
+    const parseUtc = (dateStr?: string, timeStr?: string): number | undefined => {
+      if (!dateStr || !/^\d{4}\.\d{2}\.\d{2}$/.test(dateStr)) return undefined;
+      const isoDate = dateStr.replace(/\./g, '-');
+      const t = timeStr && /^\d{2}:\d{2}:\d{2}$/.test(timeStr) ? timeStr : '12:00:00';
+      const ms = Date.parse(`${isoDate}T${t}Z`);
+      return Number.isFinite(ms) ? Math.floor(ms / 1000) : undefined;
+    };
+
+    const endTime =
+      parseUtc(h.EndDate, h.EndTime) ??
+      parseUtc(h.UTCDate, h.UTCTime) ??
+      parseUtc(h.Date, h.StartTime);
+
+    out.push({
+      url: h.Link?.trim() || undefined,
+      pgn: block,
+      time_control: h.TimeControl?.trim() || undefined,
+      end_time: endTime,
+      rated: true,
+      rules: (h.Variant ?? 'chess').toLowerCase(),
+      eco: h.ECOUrl?.trim() || undefined,
+      white: { username: whiteName, rating: parseElo(h.WhiteElo) },
+      black: { username: blackName, rating: parseElo(h.BlackElo) },
+    });
+  }
+  return out;
+}
+
+export async function fetchMonthlyPgnArchiveGames(
+  username: string,
+  year: number,
+  mm: string,
+  opts: {
+    fetchImpl?: FetchLike;
+    signal?: AbortSignal;
+    retryBaseMs?: number;
+    forceRefresh?: boolean;
+  } = {}
+): Promise<{ ok: boolean; status: number; games: ChessComArchiveGameRaw[]; error?: string }> {
+  const clean = validateUsername(username);
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const url = `${BASE_URL}/player/${encodeURIComponent(clean)}/games/${year}/${mm}/pgn`;
+  try {
+    const res = await fetchWithRetry(
+      url,
+      {
+        Accept: 'application/x-chess-pgn, text/plain, */*',
+        ...(opts.forceRefresh ? { 'Cache-Control': 'no-cache' } : {}),
+      },
+      opts.signal,
+      20000,
+      fetchImpl,
+      2,
+      opts.retryBaseMs ?? 800
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, games: [], error: `HTTP ${res.status}` };
+    }
+    const text = await res.text();
+    const games = parseMonthlyPgnArchiveToRawGames(text);
+    return { ok: true, status: res.status, games };
+  } catch (err) {
+    if (opts.signal?.aborted) {
+      throw new DOMException('Import abgebrochen', 'AbortError');
+    }
+    return {
+      ok: false,
+      status: 0,
+      games: [],
+      error: err instanceof Error ? err.message : 'PGN-Archivabruf fehlgeschlagen',
+    };
+  }
+}
+
+export interface CheckedArchiveDiagnostic {
+  label: string;
+  source: 'json' | 'json+pgn' | 'pgn';
+  httpStatus: number;
+  found: number;
+  pgnExtraFound: number;
+  imported: number;
+  skipped: number;
+  errors: number;
+  note: string;
+}
+
 export interface DesktopImportOptions {
   db: LocalDatabase;
   username: string;
   /** `'all'` = all archives (default), `'backfill'` = explicit limit, `'update'` = incremental recent check, `'resume'` = finish partial/failed/pending archives. */
   mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
+  /** When true (manual checks), bypass conditional ETag/304 headers on recent archives and cross-check official /pgn endpoint. */
+  forceRefresh?: boolean;
   /** Optional explicit cap only when mode === 'backfill' and limit > 0. */
   limit?: number;
   fromMonth?: string;
@@ -250,6 +355,11 @@ export interface DesktopImportResult {
   complete: boolean;
   cancelled: boolean;
   insertedIds: string[];
+  checkedUsername: string;
+  checkedArchives: CheckedArchiveDiagnostic[];
+  lastApiSuccessAt: number | null;
+  statusReason: 'new_games' | 'up_to_date' | 'unchanged_304' | 'api_error' | 'import_error' | 'cancelled';
+  diagnosticMessage: string;
 }
 
 export async function importChessComArchiveGames(
@@ -284,7 +394,10 @@ export async function importChessComArchiveGames(
   let totalErrors = 0;
   let failedArchives = 0;
   let completedArchives = 0;
+  let unchanged304Count = 0;
+  let lastApiSuccessAt: number | null = null;
   const allInsertedIds: string[] = [];
+  const checkedArchives: CheckedArchiveDiagnostic[] = [];
 
   const cpMode =
     opts.mode === 'backfill'
@@ -350,6 +463,11 @@ export async function importChessComArchiveGames(
         complete: true,
         cancelled: false,
         insertedIds: [],
+        checkedUsername: cleanUser,
+        checkedArchives: [],
+        lastApiSuccessAt: Date.now(),
+        statusReason: 'up_to_date',
+        diagnosticMessage: 'Keine öffentlichen Spielarchive gefunden.',
       };
     }
 
@@ -432,6 +550,11 @@ export async function importChessComArchiveGames(
           complete: false,
           cancelled: true,
           insertedIds: allInsertedIds,
+          checkedUsername: cleanUser,
+          checkedArchives,
+          lastApiSuccessAt,
+          statusReason: 'cancelled',
+          diagnosticMessage: msg,
         };
       }
 
@@ -464,9 +587,17 @@ export async function importChessComArchiveGames(
       });
 
       const headers: Record<string, string> = {};
-      if (existingArch?.status === 'completed' && (opts.mode === 'update' || arch.label === currentLabel)) {
+      const shouldBypassConditionalCache =
+        Boolean(opts.forceRefresh) && (arch.label === currentLabel || i === 0);
+      if (
+        !shouldBypassConditionalCache &&
+        existingArch?.status === 'completed' &&
+        (opts.mode === 'update' || arch.label === currentLabel)
+      ) {
         if (cache?.etag) headers['If-None-Match'] = cache.etag;
         if (cache?.lastModified) headers['If-Modified-Since'] = cache.lastModified;
+      } else if (shouldBypassConditionalCache) {
+        headers['Cache-Control'] = 'no-cache';
       }
 
       let res: Response;
@@ -493,6 +624,11 @@ export async function importChessComArchiveGames(
             complete: false,
             cancelled: true,
             insertedIds: allInsertedIds,
+            checkedUsername: cleanUser,
+            checkedArchives,
+            lastApiSuccessAt,
+            statusReason: 'cancelled',
+            diagnosticMessage: msg,
           };
         }
         failedArchives++;
@@ -525,7 +661,71 @@ export async function importChessComArchiveGames(
       }
 
       if (res.status === 304) {
+        lastApiSuccessAt = Date.now();
+        unchanged304Count++;
         completedArchives++;
+        const cachedCount = cache?.gameCount ?? existingArch?.gamesInArchive ?? 0;
+        let pgnExtraImported = 0;
+        let pgnExtraSkipped = 0;
+        let pgnExtraFound = 0;
+        let pgnExtraErrors = 0;
+        let pgnNote = `Unverändert laut ETag (HTTP 304, zuletzt ${cachedCount} Partien)`;
+        let archSource: CheckedArchiveDiagnostic['source'] = 'json';
+
+        // Critical bugfix v2.5.1: Chess.com JSON archive can lag behind the official /pgn endpoint!
+        // On update checks for the newest archive, cross-check /pgn even when JSON returned 304!
+        if ((opts.mode === 'update' || opts.mode === 'latest') && (arch.label === currentLabel || i === 0)) {
+          const pgnRes = await fetchMonthlyPgnArchiveGames(cleanUser, arch.year, arch.mm, {
+            fetchImpl,
+            signal: opts.signal,
+            retryBaseMs,
+            forceRefresh: opts.forceRefresh,
+          });
+          if (pgnRes.ok && pgnRes.games.length > 0) {
+            archSource = 'json+pgn';
+            if (pgnRes.games.length > cachedCount) {
+              pgnExtraFound = pgnRes.games.length - cachedCount;
+            }
+            const parsedPgn: StoredGame[] = [];
+            for (const raw of pgnRes.games.slice(0, Math.max(15, pgnExtraFound + 5))) {
+              try {
+                const g = normalizeChessComGame(raw, cleanUser);
+                if (g) parsedPgn.push(g);
+              } catch {
+                pgnExtraErrors++;
+              }
+            }
+            if (parsedPgn.length > 0) {
+              const up = opts.db.upsertGames(parsedPgn);
+              pgnExtraImported = up.inserted;
+              pgnExtraSkipped = up.skipped;
+              totalFound += parsedPgn.length;
+              totalImported += up.inserted;
+              totalSkipped += up.skipped;
+              totalErrors += pgnExtraErrors;
+              allInsertedIds.push(...up.insertedIds);
+              if (up.inserted > 0) {
+                pgnNote = `JSON 304, aber ${up.inserted} neue Partie(n) über offizielles PGN-Archiv gefunden!`;
+                opts.logger?.info('import', `${arch.label}: ${pgnNote}`);
+              } else {
+                pgnNote = `HTTP 304 (JSON) + PGN-Abgleich (${pgnRes.games.length} Partien, keine neuen IDs)`;
+              }
+            }
+          }
+        }
+
+        checkedArchives.push({
+          label: arch.label,
+          source: archSource,
+          httpStatus: 304,
+          found: cachedCount,
+          pgnExtraFound,
+          imported: pgnExtraImported,
+          skipped: pgnExtraSkipped,
+          errors: pgnExtraErrors,
+          note: pgnNote,
+        });
+
         opts.db.saveArchiveCache({
           key: archKey,
           username: cleanUser,
@@ -534,7 +734,7 @@ export async function importChessComArchiveGames(
           etag: res.headers.get('etag') ?? cache?.etag ?? null,
           lastModified: res.headers.get('last-modified') ?? cache?.lastModified ?? null,
           lastFetchedAt: Date.now(),
-          gameCount: cache?.gameCount ?? existingArch?.gamesInArchive ?? 0,
+          gameCount: Math.max(cachedCount, cachedCount + pgnExtraFound),
         });
         opts.db.saveImportArchive({
           ...(existingArch ?? {
@@ -543,8 +743,8 @@ export async function importChessComArchiveGames(
             year: arch.year,
             month: arch.month,
             label: arch.label,
-            gamesInArchive: cache?.gameCount ?? 0,
-            processedCount: cache?.gameCount ?? 0,
+            gamesInArchive: cachedCount,
+            processedCount: cachedCount,
             importedCount: 0,
             skippedCount: 0,
             errorCount: 0,
@@ -633,6 +833,44 @@ export async function importChessComArchiveGames(
       }
 
       // Newest first inside each month
+      lastApiSuccessAt = Date.now();
+      const jsonCount = rawGames.length;
+      let pgnExtraFound = 0;
+      let archSource: CheckedArchiveDiagnostic['source'] = 'json';
+
+      // Critical bugfix v2.5.1: Chess.com's JSON monthly archive endpoint can lag behind the
+      // official /games/YYYY/MM/pgn endpoint (live reproduced: 191 JSON vs 192 PGN games!).
+      // For update/latest checks on the newest archive, cross-check /pgn and append any extra games.
+      if ((opts.mode === 'update' || opts.mode === 'latest') && (arch.label === currentLabel || i === 0)) {
+        const pgnRes = await fetchMonthlyPgnArchiveGames(cleanUser, arch.year, arch.mm, {
+          fetchImpl,
+          signal: opts.signal,
+          retryBaseMs,
+          forceRefresh: opts.forceRefresh,
+        });
+        if (pgnRes.ok && pgnRes.games.length > jsonCount) {
+          archSource = 'json+pgn';
+          const jsonLatestEnd = rawGames.reduce((max, g) => Math.max(max, g.end_time ?? 0), 0);
+          const candidateExtras = pgnRes.games.filter((pg) => {
+            if (!pg.url) return (pg.end_time ?? 0) > jsonLatestEnd;
+            const normUrl = pg.url.trim().toLowerCase();
+            return !rawGames.some((jg) => jg.url?.trim().toLowerCase() === normUrl);
+          });
+          // Only keep games newer than JSON's newest (or up to exact diff) so upsertGames dedups cleanly
+          const extrasToMerge = candidateExtras
+            .filter((pg) => (pg.end_time ?? 0) >= jsonLatestEnd - 600)
+            .slice(0, Math.max(20, pgnRes.games.length - jsonCount + 5));
+          if (extrasToMerge.length > 0) {
+            rawGames = [...rawGames, ...extrasToMerge];
+            pgnExtraFound = extrasToMerge.length;
+            opts.logger?.info(
+              'import',
+              `${arch.label}: PGN-Archiv liefert ${pgnRes.games.length} Partien vs. ${jsonCount} im JSON-Archiv — prüfe ${extrasToMerge.length} Zusatzpartie(n).`
+            );
+          }
+        }
+      }
+
       rawGames.sort((a, b) => (b.end_time ?? 0) - (a.end_time ?? 0));
       totalFound += rawGames.length;
 
@@ -704,6 +942,11 @@ export async function importChessComArchiveGames(
             complete: false,
             cancelled: true,
             insertedIds: allInsertedIds,
+            checkedUsername: cleanUser,
+            checkedArchives,
+            lastApiSuccessAt,
+            statusReason: 'cancelled',
+            diagnosticMessage: msg,
           };
         }
 
@@ -830,6 +1073,21 @@ export async function importChessComArchiveGames(
       }
 
       // Mark archive completed only when every block finished (not when hitExplicitCap stopped early)
+      checkedArchives.push({
+        label: arch.label,
+        source: archSource,
+        httpStatus: res.status,
+        found: jsonCount,
+        pgnExtraFound,
+        imported: archImported,
+        skipped: archSkipped,
+        errors: archErrors,
+        note:
+          pgnExtraFound > 0
+            ? `JSON (${jsonCount}) + PGN-Ergänzung (+${pgnExtraFound} geprüft)`
+            : `HTTP ${res.status} (${jsonCount} Partien geprüft)`,
+      });
+
       if (!hitExplicitCap) {
         completedArchives++;
         opts.db.saveArchiveCache({
@@ -853,12 +1111,33 @@ export async function importChessComArchiveGames(
       }
     }
 
-    const complete = failedArchives === 0 && ! (effectiveCap < Infinity && standardCollected >= effectiveCap);
+    const complete = failedArchives === 0 && !(effectiveCap < Infinity && standardCollected >= effectiveCap);
+    const statusReason: DesktopImportResult['statusReason'] =
+      failedArchives > 0
+        ? 'api_error'
+        : totalImported > 0
+        ? 'new_games'
+        : totalErrors > 0
+        ? 'import_error'
+        : unchanged304Count > 0 && totalFound === 0
+        ? 'unchanged_304'
+        : 'up_to_date';
+
+    const archiveSummary = checkedArchives
+      .map((a) => `${a.label} [${a.httpStatus}${a.pgnExtraFound > 0 ? '+PGN' : ''}: ${a.imported} neu / ${a.skipped} vorh.]`)
+      .join(', ');
+
     const finalMsg =
       failedArchives > 0
         ? `Synchronisierung unvollständig – ${failedArchives} Archiv(e) konnten nicht geladen werden (${totalImported} neu, ${totalSkipped} vorhanden).`
         : effectiveCap < Infinity && standardCollected >= effectiveCap
         ? `Begrenzter Import abgeschlossen: ${totalImported} neu (${totalSkipped} vorhanden, Limit ${effectiveCap}).`
+        : opts.mode === 'update' || opts.mode === 'latest'
+        ? totalImported > 0
+          ? `${totalImported} neue Partie(n) erkannt und importiert (${totalSkipped} bereits gespeichert${archiveSummary ? ` · ${archiveSummary}` : ''}).`
+          : unchanged304Count > 0 && totalFound === 0
+          ? `Keine neue Partie veröffentlicht (Archiv unverändert, HTTP 304${archiveSummary ? ` · ${archiveSummary}` : ''}).`
+          : `Keine neue Partie gefunden (${totalFound} geprüft, ${totalSkipped} bereits gespeichert${archiveSummary ? ` · ${archiveSummary}` : ''}).`
         : `Gesamthistorie vollständig synchronisiert (${completedArchives} Archive, ${totalImported} neu, ${totalSkipped} vorhanden${totalErrors > 0 ? `, ${totalErrors} übersprungen` : ''}).`;
 
     opts.logger?.info('import', finalMsg);
@@ -897,6 +1176,11 @@ export async function importChessComArchiveGames(
       complete,
       cancelled: false,
       insertedIds: allInsertedIds,
+      checkedUsername: cleanUser,
+      checkedArchives,
+      lastApiSuccessAt,
+      statusReason,
+      diagnosticMessage: finalMsg,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -920,6 +1204,11 @@ export async function importChessComArchiveGames(
         complete: false,
         cancelled: true,
         insertedIds: allInsertedIds,
+        checkedUsername: cleanUser,
+        checkedArchives,
+        lastApiSuccessAt,
+        statusReason: 'cancelled',
+        diagnosticMessage: msg,
       };
     }
     const msg = err instanceof Error ? err.message : 'Unbekannter Importfehler.';

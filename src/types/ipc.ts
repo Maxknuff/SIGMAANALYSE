@@ -103,6 +103,10 @@ export interface SigmaDesktopApi {
     failedArchives: number;
     complete: boolean;
     cancelled: boolean;
+    diagnosticMessage?: string;
+    statusReason?: 'new_games' | 'up_to_date' | 'unchanged_304' | 'api_error' | 'import_error' | 'cancelled';
+    checkedUsername?: string;
+    newGameIds?: string[];
   }>;
   cancelImport: () => Promise<void>;
   getImportDiagnostics: () => Promise<ImportDiagnosticsSummary>;

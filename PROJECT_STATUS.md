@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.5.0`** (veröffentlicht als GitHub-Release **`v2.5.0`** inkl. beider Windows-EXEs, Tag auf Commit `c0448c5`)
-- **Aktueller Entwicklungsstand:** **`v2.5.0` vollständig abgeschlossen, getestet (`37/37`), live smoke-getestet (`elo_sync_state`, `0` Restprozesse, `0` Log-Fehler) und auf GitHub Releases veröffentlicht.**
-- **Letzte Aktualisierung:** `2026-12-27T21:04+01:00`
-- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.5.0`.
+- **Aktuelle Programmversion:** **`2.5.1`** (Bugfix-Release `v2.5.1` in Vorbereitung; vorheriges Release: **`v2.5.0`**, Tag `c0448c5`)
+- **Aktueller Entwicklungsstand:** **`v2.5.1` kritischer Chess.com-Partienerkennungs-Bugfix live reproduziert (`191` JSON vs `192` PGN inkl. `tymon301017`), behoben, getestet (`40/40`) und live verifiziert (`1 neu`, 2. Lauf `0 neu` / `0` Duplikate).**
+- **Letzte Aktualisierung:** `2026-12-27T21:24+01:00`
+- **Aktuell bearbeiteter Bereich:** `BUG-010` — `v2.5.1` committen, Windows-EXEs bauen, smoke-testen und als GitHub-Release veröffentlichen.
 
 ---
 
@@ -27,13 +27,13 @@
 | **Kompakte Eröffnungen** | `[x] DONE` | Top 8 tatsächlich gespielte Eröffnungen, Tabs (`Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit ★), Theorie-Regal einklappbar |
 | **Vollständiges Schließen über `X`** | `[x] DONE` | `minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard, `taskkill /T /F`, `WAL = 0`, `0` Restprozesse |
 | **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
-| **Automatische Elo-Partieerkennung** | `[x] DONE` | Nutzt `fetchStats` (`/stats`), trennt Rapid/Blitz/Bullet, `90s`-Poll, persistentes `elo_sync_state` (Retry mit Backoff), Priorität `3500`, Duplikatschutz & 3 klare Meldungen |
-| **Release v2.5.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`110.938.384` B), Portable (`100.444.297` B), Smoke-Test bestanden, Release `v2.5.0` online |
+| **Automatische Elo-Partieerkennung** | `[x] DONE` | Nutzt `fetchStats` (`/stats`), trennt Rapid/Blitz/Bullet, `90s`-Poll, persistentes `elo_sync_state`; **in `v2.5.1` ergänzt:** JSON+PGN-Archivabgleich & Elo-unabhängige Erkennung |
+| **Bugfix Chess.com-Partienerkennung (`v2.5.1`)** | `[~] IN_PROGRESS` | Tests (`40/40`), Lint, Typecheck & Live-Proof (`tymon301017` erkannt & importiert, `0` Duplikate) bestanden; `dist:win`, Smoke-Test & Release folgen |
 
 ---
 
 ## Aktuelle Aufgabe
-- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`ELO-001`–`ELO-008` & `REL-006`** (`[x] DONE`) — **`v2.5.0`** gebaut, smoke-getestet und auf GitHub Releases veröffentlicht.
+- **`BUG-010` (`[~] IN_PROGRESS`)**: `v2.5.1` committen, Windows-Installer & Portable EXE bauen, smoke-testen und als GitHub-Release `v2.5.1` veröffentlichen.
 
 ---
 

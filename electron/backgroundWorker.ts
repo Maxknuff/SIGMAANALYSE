@@ -24,7 +24,12 @@ import {
   NativeStockfishEngine,
 } from './stockfishEngine';
 import type { StockfishManager } from './stockfishManager';
-import { fetchStats, importChessComArchiveGames, syncProfile } from './chesscomClient';
+import {
+  fetchStats,
+  importChessComArchiveGames,
+  syncProfile,
+  type DesktopImportResult,
+} from './chesscomClient';
 import {
   ELO_MAX_FAST_RETRIES,
   ELO_POLL_INTERVAL_MS,
@@ -517,11 +522,12 @@ export class BackgroundQueueManager {
 
   async checkNewGamesFromChessCom(
     allowFullCatchUp = true,
-    fromEloTrigger = false
-  ): Promise<void> {
-    if (this.isShuttingDown) return;
+    fromEloTrigger = false,
+    forceRefresh = false
+  ): Promise<DesktopImportResult | null> {
+    if (this.isShuttingDown) return null;
     const settings = this.db.getSettings();
-    if (!settings.username || this.syncAbort) return;
+    if (!settings.username || this.syncAbort) return null;
 
     const ctrl = new AbortController();
     this.syncAbort = ctrl;
@@ -532,15 +538,15 @@ export class BackgroundQueueManager {
 
     try {
       const syncedProfile = await syncProfile(this.db, settings.username);
-      if (this.isShuttingDown || ctrl.signal.aborted) return;
+      if (this.isShuttingDown || ctrl.signal.aborted) return null;
 
       // Record stats & detect any per-time-class Elo change (Rapid / Blitz / Bullet)
+      // NOTE v2.5.1: Elo change is strictly an ADDITIONAL hint — game archive check ALWAYS runs!
       const { state: eloState, detection: eloDetection } = recordStatsAndDetectEloChange(
         this.db,
         settings.username,
         syncedProfile?.stats ?? null
       );
-      const eloActive = fromEloTrigger || eloDetection.hasChange || Boolean(eloState.pending);
       if (eloDetection.hasChange && !fromEloTrigger) {
         const pendingSummary = eloState.pending?.summary ?? '';
         this.syncStatusMessage = 'Neue Partie erkannt – Import wird gestartet.';
@@ -558,11 +564,12 @@ export class BackgroundQueueManager {
         db: this.db,
         username: settings.username,
         mode: 'update',
+        forceRefresh,
         signal: ctrl.signal,
         logger: this.hooks.logger,
         onProgress: this.hooks.onImportProgress,
       });
-      if (this.isShuttingDown || ctrl.signal.aborted) return;
+      if (this.isShuttingDown || ctrl.signal.aborted) return res;
       this.lastSyncAt = Date.now();
       this.db.setKv('last_chesscom_sync_at', this.lastSyncAt);
 
@@ -589,10 +596,13 @@ export class BackgroundQueueManager {
 
       if (res.insertedIds.length > 0) {
         this.hooks.onDataChanged('games');
+      } else {
+        this.hooks.onDataChanged('profile');
       }
 
       let eloEnqueuedCount = 0;
-      if (eloActive && newEligible.length > 0 && !this.autoRestartBlocked) {
+      // v2.5.1 FIX: ALWAYS enqueue newly imported eligible games regardless of whether Elo changed!
+      if (newEligible.length > 0 && !this.autoRestartBlocked) {
         // Clear pending Elo trigger — actual game(s) with real PGN were identified & imported!
         const curState = loadEloSyncState(this.db, settings.username);
         if (curState && curState.pending) {
@@ -675,7 +685,7 @@ export class BackgroundQueueManager {
           logger: this.hooks.logger,
           onProgress: this.hooks.onImportProgress,
         });
-        if (this.isShuttingDown || ctrl.signal.aborted) return;
+        if (this.isShuttingDown || ctrl.signal.aborted) return fullRes;
         if (fullRes.complete && !fullRes.cancelled) {
           this.db.setKv('last_full_archive_sync_at', Date.now());
           this.db.setKv('new_games_since_full_sync', 0);
@@ -694,15 +704,13 @@ export class BackgroundQueueManager {
           });
           this.hooks.onDataChanged('games');
         }
-        this.syncStatusMessage = fullRes.complete
-          ? `Gesamthistorie vollständig synchronisiert (${fullRes.found} geprüft, ${fullRes.imported} neu).`
-          : `Synchronisierung unvollständig – ${fullRes.failedArchives} Archiv(e) fehlgeschlagen.`;
+        this.syncStatusMessage = fullRes.diagnosticMessage;
       } else if (!eloState.pending && eloEnqueuedCount === 0) {
         this.db.setKv('new_games_since_full_sync', pendingSinceFull);
         if (res.insertedIds.length > 0) {
-          this.syncStatusMessage = `${res.insertedIds.length} neue Partie(n) gefunden — Top-10-Analyse aktualisiert.`;
+          this.syncStatusMessage = res.diagnosticMessage;
         } else if (!resolvedViaExisting) {
-          this.syncStatusMessage = 'Aktuell (frische Partien erscheinen ggf. leicht verzögert durch Chess.com-Caching).';
+          this.syncStatusMessage = res.diagnosticMessage;
         }
       }
 
@@ -710,10 +718,13 @@ export class BackgroundQueueManager {
       if (!this.autoRestartBlocked && !this.isShuttingDown) {
         this.enqueuePendingBackfill();
       }
+      return res;
     } catch (err) {
-      if (this.isShuttingDown) return;
+      if (this.isShuttingDown) return null;
       const msg = err instanceof Error ? err.message : 'Aktualisierung fehlgeschlagen.';
       this.syncStatusMessage = `Sync-Hinweis: ${msg}`;
+      this.hooks.logger?.error('import', 'Synchronisierung fehlgeschlagen', err);
+      throw err;
     } finally {
       this.syncAbort = null;
       if (!this.isShuttingDown) {
@@ -1191,13 +1202,22 @@ export class BackgroundQueueManager {
             await new Promise((r) => setTimeout(r, 300));
           }
         } catch (err) {
+          if (this.isShuttingDown) return;
           if (err instanceof DOMException && err.name === 'AbortError') {
             if (this.paused || this.suspendedBySystem) {
-              this.db.updateQueueItem(game.id, next.profile, { status: 'pending' });
+              try {
+                this.db.updateQueueItem(game.id, next.profile, { status: 'pending' });
+              } catch {
+                // ignore during shutdown
+              }
             }
           } else {
             const msg = err instanceof Error ? err.message : 'Analyse fehlgeschlagen.';
-            this.db.updateQueueItem(game.id, next.profile, { status: 'error', error: msg });
+            try {
+              this.db.updateQueueItem(game.id, next.profile, { status: 'error', error: msg });
+            } catch {
+              // ignore during shutdown
+            }
             this.recentErrors.unshift({ gameId: game.id, message: msg, at: Date.now() });
             if (this.recentErrors.length > 20) this.recentErrors.pop();
           }

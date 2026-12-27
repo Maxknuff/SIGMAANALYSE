@@ -656,9 +656,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle('chesscom:refreshProfile', async () => {
     const settings = db.getSettings();
     if (!settings.username) return null;
-    const rec = await syncProfile(db, settings.username);
-    queueManager.handleExternalStatsUpdate(rec.stats);
-    broadcast('event:dataChanged', 'profile');
+    // v2.5.1 FIX: Both "Profil aktualisieren" and "Neue Partien prüfen" share the exact same
+    // reliable sync service — profile, ratings AND latest games (JSON + PGN cross-check)!
+    const syncRes = await queueManager.checkNewGamesFromChessCom(false, false, true);
+    const rec = db.getProfile(settings.username);
+    broadcast('event:dataChanged', syncRes && syncRes.imported > 0 ? 'games' : 'profile');
     return rec;
   });
 
@@ -681,6 +683,39 @@ function registerIpcHandlers(): void {
       const ctrl = new AbortController();
       activeImportAbort = ctrl;
       try {
+        // v2.5.1 FIX: Manual "Neue Partien prüfen" (mode: 'update') uses the exact same unified
+        // sync service (profile + ratings + fresh JSON + /pgn cross-check + Elo-independent detection)!
+        if (opts.mode === 'update') {
+          const syncRes = await queueManager.checkNewGamesFromChessCom(false, false, true);
+          if (!syncRes) {
+            return {
+              imported: 0,
+              skipped: 0,
+              found: 0,
+              errors: 0,
+              failedArchives: 0,
+              complete: true,
+              cancelled: false,
+              diagnosticMessage: 'Synchronisierung läuft bereits oder wurde übersprungen.',
+              statusReason: 'up_to_date',
+            };
+          }
+          broadcast('event:dataChanged', syncRes.imported > 0 ? 'games' : 'profile');
+          return {
+            imported: syncRes.imported,
+            skipped: syncRes.skipped,
+            found: syncRes.found,
+            errors: syncRes.errors,
+            failedArchives: syncRes.failedArchives,
+            complete: syncRes.complete,
+            cancelled: syncRes.cancelled,
+            diagnosticMessage: syncRes.diagnosticMessage,
+            statusReason: syncRes.statusReason,
+            checkedUsername: syncRes.checkedUsername,
+            newGameIds: syncRes.insertedIds,
+          };
+        }
+
         const res = await importChessComArchiveGames({
           db,
           username: settings.username,
@@ -709,6 +744,10 @@ function registerIpcHandlers(): void {
           failedArchives: res.failedArchives,
           complete: res.complete,
           cancelled: res.cancelled,
+          diagnosticMessage: res.diagnosticMessage,
+          statusReason: res.statusReason,
+          checkedUsername: res.checkedUsername,
+          newGameIds: res.insertedIds,
         };
       } finally {
         if (activeImportAbort === ctrl) activeImportAbort = null;

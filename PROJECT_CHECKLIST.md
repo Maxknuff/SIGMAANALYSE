@@ -107,10 +107,22 @@
 - [x] `DONE` **ELO-007**: Synchronisierungsstatus dauerhaft in SQLite (`elo_sync_state`) speichern & nach Neustart fortsetzen.
 - [x] `DONE` **ELO-008**: Fehler- und Wiederholungslogik getestet (`tests/v250EloWatcher.test.ts` — alle 9 Pflichtszenarien bestanden).
 
+## Dringender Bugfix: Chess.com-Partienerkennung (`BUG-*` — v2.5.1)
+- [x] `DONE` **BUG-001**: Fehler bei der Partienerkennung live reproduziert (`withoutmax` vs `tymon301017` fehlt in JSON `/games/2026/12` [191], ist aber in PGN `/games/2026/12/pgn` [192] enthalten!).
+- [x] `DONE` **BUG-002**: Letzte Änderungen an der Elo-Überwachung untersucht (`chesscom:refreshProfile` lud keine Partien ohne Elo-Änderung; getrennte Codepfade für beide Buttons; `database is not open` im `startLoop`-Catch beim Shutdown).
+- [x] `DONE` **BUG-003**: Chess.com-API-Aufrufe überprüft (JSON- vs. PGN-Archiv-Verzögerung, ETag/`304`, `Cache-Control`).
+- [x] `DONE` **BUG-004**: Game-ID-Erkennung & Endpoint-übergreifende Duplikaterkennung (`cc:<numeric>` ↔ `cc:<uuid>` ↔ `pgn:<hash>`) über ID/URL + Zug-Fingerprint abgesichert.
+- [x] `DONE` **BUG-005**: „Profil aktualisieren“ über gemeinsamen Sync-Dienst (`checkNewGamesFromChessCom(..., forceRefresh: true)`) repariert (Profil + Ratings + neue Partien).
+- [x] `DONE` **BUG-006**: „Neue Partien prüfen“ über denselben Sync-Dienst repariert (ohne bedingtes `304`-Caching + PGN-Fallback + klare Diagnose).
+- [x] `DONE` **BUG-007**: Automatische Partienerkennung unabhängig von Elo-Änderung repariert (Elo bleibt nur zusätzlicher Hinweis).
+- [x] `DONE` **BUG-008**: Doppelte Importe über kanonische Signatur verhindert (`findMatchingDuplicateGameId` in `electron/database.ts`).
+- [x] `DONE` **BUG-009**: Alle 12 Pflichtszenarien (`tests/v251SyncBugfix.test.ts`, **`40/40`**) + **Live-Proof** (`withoutMax vs tymon301017` aus echtem Chess.com `/pgn` erkannt & importiert, 2. Lauf `0 neu / 193 vorh.`) bestanden.
+- [~] `IN_PROGRESS` **BUG-010**: Neue Windows-Version (`v2.5.1`) bauen, smoke-testen und auf GitHub Releases veröffentlichen.
+
 ## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
 - [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler (`v2.4.0`).
 - [x] `DONE` **TEST-002**: ESLint (`npm.cmd run lint`) — 0 Fehler (`v2.4.0`).
-- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP-, v2.4.0- & v2.5.0-Elo-Tests (`npm.cmd test`) — `9/9` Dateien, **`37/37` Tests bestanden**.
+- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP-, v2.4.0-, v2.5.0- & v2.5.1-Sync-Tests (`npm.cmd test`) — `10/10` Dateien, **`40/40` Tests bestanden**.
 - [x] `DONE` **TEST-004**: Live-API-Benchmark (`withoutmax`, alle 12 Archive) — **`877/877`**, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB, 2. Lauf `0` Duplikate.
 - [x] `DONE` **REL-001**: GitHub-Release **`v2.1.0`** veröffentlicht.
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** gepusht (`6e6101c`).

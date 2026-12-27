@@ -834,9 +834,82 @@ export class LocalDatabase {
   }
 
   // ---- Games ----
+  private extractMovesFingerprint(pgn: string): string {
+    if (!pgn) return '';
+    // Strip headers, comments, variations, move numbers, NAGs, results and whitespace
+    let body = pgn.replace(/^\s*\[[^\]]*\]\s*$/gm, ' ');
+    let prev = '';
+    while (prev !== body) {
+      prev = body;
+      body = body.replace(/\([^()]*\)/g, ' ');
+    }
+    body = body
+      .replace(/\{[^}]*\}/g, ' ')
+      .replace(/\$\d+/g, ' ')
+      .replace(/\d+\.+/g, ' ')
+      .replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return body ? computePgnHash(body) : '';
+  }
+
+  private findMatchingDuplicateGameId(g: StoredGame): string | null {
+    // 1. Exact ID match
+    if (this.db.prepare(`SELECT 1 FROM games WHERE id = ?`).get(g.id)) {
+      return g.id;
+    }
+
+    // 2. Match games around the same timestamp (+/- 360s) with same owner & time class
+    //    to prevent duplicates across Chess.com JSON (numeric URL), Chess.com /pgn (UUID Link),
+    //    and manually pasted PGN (pgn:<hash>).
+    const candidates = this.db
+      .prepare(
+        `SELECT id, payload_json, end_time FROM games
+         WHERE owner_username = ? AND time_class = ? AND end_time BETWEEN ? AND ?`
+      )
+      .all(
+        g.ownerUsername.toLowerCase(),
+        g.timeClass,
+        g.endTime - 360,
+        g.endTime + 360
+      ) as Array<{ id: string; payload_json: string; end_time: number }>;
+
+    if (candidates.length === 0) return null;
+
+    const gUrl = g.url?.trim().toLowerCase() || '';
+    const gWhite = g.whiteName.trim().toLowerCase();
+    const gBlack = g.blackName.trim().toLowerCase();
+    const gMovesFp = g.plyCount > 0 ? this.extractMovesFingerprint(g.pgn) : '';
+
+    for (const c of candidates) {
+      let existing: StoredGame;
+      try {
+        existing = JSON.parse(c.payload_json) as StoredGame;
+      } catch {
+        continue;
+      }
+      if (gUrl && existing.url && existing.url.trim().toLowerCase() === gUrl) {
+        return c.id;
+      }
+      const samePlayers =
+        existing.whiteName.trim().toLowerCase() === gWhite &&
+        existing.blackName.trim().toLowerCase() === gBlack;
+      if (!samePlayers) continue;
+
+      if (g.plyCount > 0 && existing.plyCount === g.plyCount && gMovesFp) {
+        const eMovesFp = this.extractMovesFingerprint(existing.pgn);
+        if (eMovesFp && eMovesFp === gMovesFp) {
+          return c.id;
+        }
+      } else if (Math.abs(existing.endTime - g.endTime) <= 5 && existing.plyCount === g.plyCount) {
+        return c.id;
+      }
+    }
+    return null;
+  }
+
   upsertGames(games: StoredGame[]): { inserted: number; skipped: number; insertedIds: string[] } {
     if (games.length === 0) return { inserted: 0, skipped: 0, insertedIds: [] };
-    const existsStmt = this.db.prepare(`SELECT 1 FROM games WHERE id = ?`);
     const insertStmt = this.db.prepare(`
       INSERT INTO games (
         id, owner_username, end_time, time_class, result, user_color, eco,
@@ -851,7 +924,7 @@ export class LocalDatabase {
     this.db.exec('BEGIN IMMEDIATE;');
     try {
       for (const g of games) {
-        if (existsStmt.get(g.id)) {
+        if (this.findMatchingDuplicateGameId(g)) {
           skipped++;
           continue;
         }

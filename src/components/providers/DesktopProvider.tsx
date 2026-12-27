@@ -304,13 +304,12 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!window.sigmaApi) return;
     try {
       await window.sigmaApi.refreshProfile();
-      const prof = await window.sigmaApi.getProfile();
-      setProfileRecord(prof);
-      pushToast('Chess.com-Profil und Ratings aktualisiert.', 'success');
+      await refreshAllData();
+      pushToast('Profil, Ratings und neueste Partien geprüft.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Profilabruf fehlgeschlagen.', 'error');
     }
-  }, [pushToast]);
+  }, [refreshAllData, pushToast]);
 
   const importGames = useCallback(
     async (opts: {
@@ -327,9 +326,12 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
           pushToast('Import pausiert — alle gespeicherten 9er-Blöcke bleiben erhalten.', 'warning');
         } else if (!res.complete && res.failedArchives > 0) {
           pushToast(
-            `Synchronisierung unvollständig – ${res.failedArchives} Archiv(e) konnten nicht geladen werden (${res.imported} neu, ${res.skipped} vorhanden).`,
+            res.diagnosticMessage ||
+              `Synchronisierung unvollständig – ${res.failedArchives} Archiv(e) konnten nicht geladen werden (${res.imported} neu, ${res.skipped} vorhanden).`,
             'warning'
           );
+        } else if (res.diagnosticMessage) {
+          pushToast(res.diagnosticMessage, res.imported > 0 ? 'success' : 'info');
         } else {
           pushToast(
             `Import abgeschlossen: ${res.imported} neu, ${res.skipped} bereits gespeichert${res.errors > 0 ? `, ${res.errors} fehlerhaft übersprungen` : ''}.`,
