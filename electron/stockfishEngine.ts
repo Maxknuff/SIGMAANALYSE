@@ -4,6 +4,7 @@ import { Chess } from 'chess.js';
 import type {
   AnalysisProfile,
   AnalyzedMove,
+  CompactAnalysis,
   EngineIntensity,
   EnginePvLine,
   EngineScore,
@@ -13,10 +14,12 @@ import type {
 import {
   computePhaseStats,
   detectGamePhase,
+  estimateMoveAccuracy,
   evaluateMoveLoss,
   extractCriticalMoments,
   summarizeMoves,
 } from '@/lib/chess/evalMath';
+import { computePgnHash } from './database';
 import { parsePgnMoves } from '@/lib/chess/pgnParser';
 import {
   parseBestMoveLine,
@@ -96,11 +99,31 @@ export class NativeStockfishEngine {
   private hashMb = 128;
   private multiPv = 1;
   private chess960 = false;
+  private lowPriorityApplied = true;
   private ready = false;
   public engineName = 'Stockfish 19';
+  public engineAuthor: string | null = null;
+  public lastSearchMs = 0;
+  public lastDepth = 0;
   private activeSearchId = 0;
 
   constructor(private readonly binaryPath: string) {}
+
+  getRuntimeInfo() {
+    return {
+      engineName: this.engineName,
+      engineAuthor: this.engineAuthor,
+      threads: this.threads,
+      hashMb: this.hashMb,
+      multiPv: this.multiPv,
+      chess960: this.chess960,
+      lowPriority: this.lowPriorityApplied,
+      lastSearchMs: Math.round(this.lastSearchMs),
+      lastDepth: this.lastDepth,
+      pid: this.proc?.pid ?? null,
+      alive: this.isAlive(),
+    };
+  }
 
   getPid(): number | null {
     return this.proc?.pid ?? null;
@@ -169,6 +192,8 @@ export class NativeStockfishEngine {
           if (!settled) {
             if (line.startsWith('id name ')) {
               this.engineName = line.slice('id name '.length).trim();
+            } else if (line.startsWith('id author ')) {
+              this.engineAuthor = line.slice('id author '.length).trim();
             } else if (line.trim() === 'uciok') {
               proc.stdin.write(`setoption name Threads value ${this.threads}\n`);
               proc.stdin.write(`setoption name Hash value ${this.hashMb}\n`);
@@ -204,6 +229,7 @@ export class NativeStockfishEngine {
 
   private applyPriority(low: boolean): void {
     const pid = this.proc?.pid;
+    this.lowPriorityApplied = low;
     if (!pid) return;
     try {
       const target = low ? os.constants.priority.PRIORITY_LOW : os.constants.priority.PRIORITY_NORMAL;
@@ -340,11 +366,14 @@ export class NativeStockfishEngine {
           const pvLines = buildLines();
           const primary = pvLines[0];
           const score: EngineScore = primary?.score ?? { type: 'cp', value: 0 };
+          const searchMs = Math.max(1, performance.now() - startWall);
+          this.lastSearchMs = searchMs;
+          this.lastDepth = maxDepth || opts.depth;
           resolve({
             fen,
             depth: maxDepth || opts.depth,
             nps: lastNps,
-            searchMs: Math.max(1, performance.now() - startWall),
+            searchMs,
             score,
             bestMoveUci: bm.bestmove ?? primary?.pvUci[0] ?? null,
             pvLines,
@@ -598,6 +627,7 @@ export async function analyzeGameNative(
   return {
     gameId: game.id,
     profile,
+    pgnHash: game.pgnHash || computePgnHash(game.pgn),
     source: 'local_stockfish',
     engineVersion: engine.engineName,
     engineName: engine.engineName,
@@ -613,5 +643,182 @@ export async function analyzeGameNative(
     userSummary: summarizeMoves(userMoves),
     opponentSummary: summarizeMoves(opponentMoves),
     phaseStatsUser: computePhaseStats(userMoves),
+  };
+}
+
+/**
+ * Selects evenly spaced representative user-move indices across opening, middlegame & endgame
+ * (up to `maxSamples`, default 12). Guarantees real Stockfish evaluation at a fraction of the cost!
+ */
+export function selectRepresentativeUserMoveIndices(
+  totalMoves: Array<{ color: 'white' | 'black' }>,
+  userColor: 'white' | 'black',
+  maxSamples = 12
+): number[] {
+  const userIndices: number[] = [];
+  for (let i = 0; i < totalMoves.length; i++) {
+    if (totalMoves[i].color === userColor) {
+      userIndices.push(i);
+    }
+  }
+  if (userIndices.length <= maxSamples) return userIndices;
+  const chosen: number[] = [];
+  const step = (userIndices.length - 1) / (maxSamples - 1);
+  for (let s = 0; s < maxSamples; s++) {
+    const idx = userIndices[Math.round(s * step)];
+    if (!chosen.includes(idx)) chosen.push(idx);
+  }
+  return chosen;
+}
+
+export async function analyzeGameCompactNative(opts: {
+  engine: NativeStockfishEngine;
+  game: StoredGame;
+  depth?: number;
+  threads: number;
+  cpuLimitPercent: number;
+  maxSamples?: number;
+  signal?: AbortSignal;
+  isPaused?: () => boolean;
+  onProgress?: (p: {
+    currentPly: number;
+    totalPlies: number;
+    currentDepth: number;
+    nps: number;
+    pauseMs: number;
+  }) => void;
+}): Promise<CompactAnalysis> {
+  const {
+    engine,
+    game,
+    depth = 9,
+    threads,
+    cpuLimitPercent,
+    maxSamples = 12,
+    signal,
+    isPaused,
+    onProgress,
+  } = opts;
+
+  if (!game.isStandardVariant) {
+    throw new Error(`Variante „${game.rules}“ wird aktuell nicht unterstützt.`);
+  }
+  const parsed = parsePgnMoves(game.pgn);
+  if (parsed.error || parsed.moves.length === 0) {
+    throw new Error(parsed.error ?? 'Partie enthält keine gültigen Züge.');
+  }
+
+  const sampleIndices = selectRepresentativeUserMoveIndices(parsed.moves, game.userColor, maxSamples);
+  const logicalCores = Math.max(1, os.cpus().length || 4);
+  await engine.newGame();
+
+  // Deduplicate FEN evaluations (consecutive moves share FENs)
+  const evalCache = new Map<string, NativeEvalResult>();
+  const evalFen = async (fen: string, plyIdx: number): Promise<NativeEvalResult> => {
+    const cached = evalCache.get(fen);
+    if (cached) return cached;
+    const term = terminalPositionEval(fen);
+    if (term) {
+      evalCache.set(fen, term);
+      return term;
+    }
+    const res = await engine.evaluateFen(fen, {
+      depth,
+      multiPv: 1,
+      chess960: game.rules === 'chess960',
+      signal,
+    });
+    evalCache.set(fen, res);
+    const pauseMs = computeThrottlePauseMs(res.searchMs, cpuLimitPercent, threads, logicalCores);
+    onProgress?.({
+      currentPly: plyIdx,
+      totalPlies: sampleIndices.length,
+      currentDepth: res.depth,
+      nps: res.nps,
+      pauseMs,
+    });
+    if (pauseMs > 0) await abortableSleep(pauseMs, signal);
+    return res;
+  };
+
+  let totalCpLoss = 0;
+  let totalAcc = 0;
+  let goodOrBetter = 0;
+  let okCount = 0;
+  let inaccCount = 0;
+  let mistakeCount = 0;
+  let blunderCount = 0;
+  let evaluatedMoves = 0;
+
+  for (let s = 0; s < sampleIndices.length; s++) {
+    while (isPaused && isPaused()) {
+      if (signal?.aborted) throw new DOMException('Analyse abgebrochen', 'AbortError');
+      await abortableSleep(180, signal);
+    }
+    if (signal?.aborted) throw new DOMException('Analyse abgebrochen', 'AbortError');
+
+    const m = parsed.moves[sampleIndices[s]];
+    const before = await evalFen(m.fenBefore, s + 1);
+    const after = m.isCheckmate
+      ? {
+          fen: m.fenAfter,
+          depth: 0,
+          nps: 0,
+          searchMs: 0,
+          score: { type: 'mate' as const, value: m.color === 'white' ? 1 : -1 },
+          bestMoveUci: null,
+          pvLines: [],
+        }
+      : await evalFen(m.fenAfter, s + 1);
+
+    const metrics = evaluateMoveLoss(before.score, after.score, m.color, m.uci, before.bestMoveUci);
+    evaluatedMoves++;
+    totalCpLoss += Math.min(600, metrics.cpLoss);
+    totalAcc += estimateMoveAccuracy(metrics.winProbLoss);
+
+    if (
+      metrics.classification === 'brilliant' ||
+      metrics.classification === 'best' ||
+      metrics.classification === 'excellent' ||
+      metrics.classification === 'good'
+    ) {
+      goodOrBetter++;
+    } else if (metrics.classification === 'ok') {
+      okCount++;
+    } else if (metrics.classification === 'inaccuracy') {
+      inaccCount++;
+    } else if (metrics.classification === 'mistake') {
+      mistakeCount++;
+    } else {
+      blunderCount++;
+    }
+  }
+
+  const totalUserMoves = parsed.moves.filter((m) => m.color === game.userColor).length;
+  const denom = Math.max(1, evaluatedMoves);
+
+  return {
+    gameId: game.id,
+    pgnHash: game.pgnHash || computePgnHash(game.pgn),
+    profile: 'compact',
+    source: 'local_stockfish',
+    confidence: 'compact_estimate',
+    engineVersion: engine.engineName,
+    depth,
+    analyzedAt: Date.now(),
+    totalUserMoves,
+    sampledMoves: evaluatedMoves,
+    accuracyEstimate: Math.round((totalAcc / denom) * 10) / 10,
+    acpl: Math.round(totalCpLoss / denom),
+    goodOrBetterRate: Math.round((goodOrBetter / denom) * 1000) / 10,
+    okRate: Math.round((okCount / denom) * 1000) / 10,
+    inaccuracyRate: Math.round((inaccCount / denom) * 1000) / 10,
+    mistakeRate: Math.round((mistakeCount / denom) * 1000) / 10,
+    blunderRate: Math.round((blunderCount / denom) * 1000) / 10,
+    brilliantChecked: false, // Honest! Compact sampling cannot guarantee Brilliant detection!
+    result: game.result,
+    eco: game.eco,
+    openingName: game.openingName,
+    moveCount: game.moveCount,
   };
 }

@@ -1,7 +1,10 @@
 import type {
   AnalysisProfile,
+  AppBuildInfo,
   AppSettings,
   BackgroundQueueStatus,
+  CompactAnalysis,
+  EngineDiagnostics,
   EngineIntensity,
   EnginePvLine,
   EngineScore,
@@ -10,6 +13,7 @@ import type {
   PlayerColor,
   QueueEntry,
   StockfishStatus,
+  StorageBreakdown,
   StoredAnalysis,
   StoredGame,
   StoredProfileRecord,
@@ -55,6 +59,10 @@ export interface SigmaDesktopApi {
   // Meta & System
   getSystemResources: () => Promise<SystemResources>;
   getPathsInfo: () => Promise<DbPathsInfo>;
+  getAppBuildInfo: () => Promise<AppBuildInfo>;
+  getStorageBreakdown: () => Promise<StorageBreakdown>;
+  getEngineDiagnostics: () => Promise<EngineDiagnostics>;
+  exportDiagnosticsReport: () => Promise<BackupResult>;
   openPathInExplorer: (targetPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
 
@@ -97,6 +105,8 @@ export interface SigmaDesktopApi {
   deleteGame: (id: string) => Promise<void>;
   getAnalyses: () => Promise<StoredAnalysis[]>;
   getAnalysisByGameId: (gameId: string, profile?: AnalysisProfile) => Promise<StoredAnalysis | null>;
+  getCompactAnalysisByGameId: (gameId: string) => Promise<CompactAnalysis | null>;
+  setGamePinnedDetailed: (gameId: string, pinned: boolean) => Promise<void>;
   clearAllData: (onlyCurrentUser?: boolean) => Promise<void>;
 
   // Cached Openings

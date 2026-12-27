@@ -2,10 +2,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { LocalDatabase, getResourcePreset } from '../electron/database';
-import { computeThrottlePauseMs } from '../electron/stockfishEngine';
+import {
+  LocalDatabase,
+  computePgnHash,
+  getResourcePreset,
+  resolveCentralDbPath,
+} from '../electron/database';
+import {
+  computeThrottlePauseMs,
+  selectRepresentativeUserMoveIndices,
+} from '../electron/stockfishEngine';
 import { normalizeChessComGame } from '@/lib/chess/pgnParser';
-import type { TrainerCard } from '@/types/chess';
+import type { StoredAnalysis, TrainerCard } from '@/types/chess';
 
 describe('Performance Update: SQLite 3-phase queue, dedup, CPU throttling & pagination', () => {
   it('computes accurate duty-cycle CPU throttle pauses and conservative presets', () => {
@@ -151,6 +159,114 @@ describe('Performance Update: SQLite 3-phase queue, dedup, CPU throttling & pagi
       expect(page1.cards[0].mistakeCount).toBe(2);
 
       reopened.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('migrates legacy sigma-analyse.sqlite -> sigma-analysis.db and enforces atomic rolling 50 detailed / compact window', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sigma-rolling-test-'));
+    try {
+      // Seed a legacy DB file first
+      const legacyPath = path.join(tmpDir, 'sigma-analyse.sqlite');
+      const legacyDb = new LocalDatabase(legacyPath);
+      legacyDb.saveSettings({ ...legacyDb.getSettings(), username: 'roller' });
+      legacyDb.close();
+
+      // Resolve central DB -> must migrate to sigma-analysis.db and preserve legacy backup!
+      const resolved = resolveCentralDbPath(tmpDir);
+      expect(path.basename(resolved.dbPath)).toBe('sigma-analysis.db');
+      expect(resolved.migratedFrom).toBe(legacyPath);
+      expect(fs.existsSync(`${legacyPath}.legacy-backup`)).toBe(true);
+
+      const db = new LocalDatabase(resolved.dbPath, resolved.migratedFrom);
+      const games = [];
+      for (let i = 0; i < 55; i++) {
+        games.push(
+          normalizeChessComGame(
+            {
+              url: `https://www.chess.com/game/live/${5000 + i}`,
+              pgn: `[White "roller"]\n[Black "Bot${i}"]\n[Result "1-0"]\n[ECO "C20"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 1-0`,
+              end_time: 1710000000 + i * 60,
+              rules: 'chess',
+              time_class: 'blitz',
+              white: { username: 'roller', rating: 1400, result: 'win' },
+              black: { username: `Bot${i}`, rating: 1400, result: 'resigned' },
+            },
+            'roller'
+          )!
+        );
+      }
+      db.upsertGames(games);
+
+      // Attach detailed analyses to ALL 55 games
+      for (const g of games) {
+        const analysis: StoredAnalysis = {
+          gameId: g.id,
+          profile: 'quick',
+          pgnHash: computePgnHash(g.pgn),
+          source: 'local_stockfish',
+          engineVersion: 'Stockfish 19',
+          engineName: 'Stockfish 19',
+          intensity: 'fast',
+          depth: 10,
+          moveTimeMs: 0,
+          multiPv: 2,
+          analyzedAt: Date.now(),
+          moves: [],
+          criticalMoments: [],
+          whiteSummary: { movesCount: 10, acpl: 25, accuracyEstimate: 88.5, brilliant: 0, best: 5, excellent: 3, good: 2, ok: 0, inaccuracy: 0, mistake: 0, blunder: 0 },
+          blackSummary: { movesCount: 10, acpl: 40, accuracyEstimate: 80, brilliant: 0, best: 3, excellent: 2, good: 3, ok: 1, inaccuracy: 1, mistake: 0, blunder: 0 },
+          userSummary: { movesCount: 10, acpl: 25, accuracyEstimate: 88.5, brilliant: 1, best: 4, excellent: 3, good: 2, ok: 0, inaccuracy: 0, mistake: 0, blunder: 0 },
+          opponentSummary: { movesCount: 10, acpl: 40, accuracyEstimate: 80, brilliant: 0, best: 3, excellent: 2, good: 3, ok: 1, inaccuracy: 1, mistake: 0, blunder: 0 },
+          phaseStatsUser: {
+            opening: { moves: 4, acpl: 10, brilliant: 0, inaccuracies: 0, mistakes: 0, blunders: 0 },
+            middlegame: { moves: 4, acpl: 30, brilliant: 1, inaccuracies: 0, mistakes: 0, blunders: 0 },
+            endgame: { moves: 2, acpl: 20, brilliant: 0, inaccuracies: 0, mistakes: 0, blunders: 0 },
+          },
+        };
+        db.saveAnalysis(analysis);
+      }
+
+      // Pin the very oldest game manually as an exception!
+      const oldest = games[0];
+      db.setGamePinnedDetailed(oldest.id, true);
+
+      const res = db.enforceRollingDetailedWindow('roller', 50);
+      // 55 total - 50 newest - 1 pinned oldest = 4 demoted!
+      expect(res.demotedCount).toBe(4);
+      const breakdown = db.getStorageBreakdown('roller');
+      expect(breakdown.totalGames).toBe(55);
+      expect(breakdown.detailedGames).toBe(51);
+      expect(breakdown.pinnedDetailedGames).toBe(1);
+      expect(breakdown.compactGames).toBe(4);
+
+      // Verify demoted game preserved real percentages in compact_analyses!
+      const demotedGameId = games[1].id;
+      expect(db.getAnalysisByGameId(demotedGameId)).toBeNull();
+      const compact = db.getCompactAnalysisByGameId(demotedGameId);
+      expect(compact).not.toBeNull();
+      expect(compact?.confidence).toBe('derived_from_detailed');
+      expect(compact?.accuracyEstimate).toBe(88.5);
+      expect(compact?.goodOrBetterRate).toBe(100);
+
+      // Verify idempotency key checks PGN hash & engine version!
+      const newest = games[54];
+      const realHash = computePgnHash(newest.pgn);
+      expect(db.isAnalysisCurrent(newest.id, realHash, 'quick', 'Stockfish 19')).toBe(true);
+      expect(db.isAnalysisCurrent(newest.id, 'different-hash', 'quick', 'Stockfish 19')).toBe(false);
+      expect(db.isAnalysisCurrent(newest.id, realHash, 'quick', 'Stockfish 20')).toBe(false);
+
+      // Verify representative sample selection spreads evenly across game
+      const sampleInput = Array.from({ length: 60 }, (_, idx) => ({
+        color: idx % 2 === 0 ? ('white' as const) : ('black' as const),
+      }));
+      const picks = selectRepresentativeUserMoveIndices(sampleInput, 'white', 12);
+      expect(picks.length).toBe(12);
+      expect(picks[0]).toBe(0);
+      expect(picks[picks.length - 1]).toBe(58);
+
+      db.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

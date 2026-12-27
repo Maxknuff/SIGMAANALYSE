@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   Cpu,
   Database,
   Download,
   FolderOpen,
+  Info,
   Monitor,
   RefreshCw,
   Trash2,
@@ -11,7 +13,7 @@ import {
   User,
 } from 'lucide-react';
 import { useDesktop } from '@/components/providers/DesktopProvider';
-import type { BoardTheme, ResourceProfile } from '@/types/chess';
+import type { BoardTheme, EngineDiagnostics, ResourceProfile } from '@/types/chess';
 
 const RESOURCE_LABELS: Record<ResourceProfile, { title: string; desc: string }> = {
   quiet: { title: 'Energiesparend', desc: '1 Thread · ~5 % Gesamt-CPU' },
@@ -40,6 +42,12 @@ export const SettingsPage: React.FC = () => {
   const [usernameInput, setUsernameInput] = useState(settings.username);
   const [connecting, setConnecting] = useState(false);
   const [paths, setPaths] = useState<{ dbPath: string; userDataDir: string; stockfishDir: string } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | null>(null);
+
+  const loadDiagnostics = async () => {
+    const d = await window.sigmaApi?.getEngineDiagnostics();
+    if (d) setDiagnostics(d);
+  };
 
   useEffect(() => {
     setUsernameInput(settings.username);
@@ -47,6 +55,7 @@ export const SettingsPage: React.FC = () => {
 
   useEffect(() => {
     void window.sigmaApi?.getPathsInfo().then(setPaths);
+    void loadDiagnostics();
   }, []);
 
   const handleConnect = async (e: React.FormEvent) => {
@@ -386,6 +395,111 @@ export const SettingsPage: React.FC = () => {
           </button>
           ). Alle Analysedaten bleiben lokal auf deinem PC.
         </p>
+      </section>
+
+      {/* Engine-Informationen & Diagnose (Gewünscht vs. Angewendet vs. Gemessen) */}
+      <section className="glass-panel rounded-3xl p-6 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Activity className="h-4 w-4 text-sky-600" /> Engine-Informationen und Diagnose
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void loadDiagnostics()}
+              className="glass-pill inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-semibold"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Aktualisieren
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const r = await window.sigmaApi?.exportDiagnosticsReport();
+                if (r?.ok) pushToast('Diagnosebericht (JSON) exportiert.', 'success');
+                else if (r?.error) pushToast(r.error, 'error');
+              }}
+              className="glass-pill inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" /> Diagnosebericht
+            </button>
+          </div>
+        </div>
+
+        {diagnostics && (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl bg-slate-900/4 p-3.5 space-y-1 dark:bg-white/6">
+                <div className="font-semibold">Stockfish (direkt per UCI ausgelesen)</div>
+                <div>Installiert: <strong>{diagnostics.installedVersion ?? 'Nicht installiert'}</strong></div>
+                <div>Zuletzt gestartet: <strong>{diagnostics.lastStartedVersion ?? 'Noch nicht gestartet'}</strong></div>
+                <div>Autor: {diagnostics.engineAuthor ?? '—'}</div>
+                <div>Build / Variante: {diagnostics.buildVariant} ({diagnostics.architecture})</div>
+                {diagnostics.binarySizeBytes && (
+                  <div>Dateigröße: {(diagnostics.binarySizeBytes / (1024 * 1024)).toFixed(1)} MB</div>
+                )}
+                <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]" title={diagnostics.binaryPath ?? ''}>
+                  {diagnostics.binaryPath ?? 'Kein Pfad'}
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-slate-900/4 p-3.5 space-y-1 dark:bg-white/6">
+                <div className="font-semibold">Gewünscht vs. Angewendet vs. Gemessen</div>
+                <div>Profil: <strong>{RESOURCE_LABELS[diagnostics.configuredProfile]?.title ?? diagnostics.configuredProfile}</strong> (Limit: ≤ {diagnostics.configuredCpuLimitPercent} %)</div>
+                <div>Threads: gewünscht {diagnostics.configuredThreads} · angewendet <strong>{diagnostics.appliedThreads}</strong></div>
+                <div>Hash: gewünscht {diagnostics.configuredHashMb} MB · angewendet <strong>{diagnostics.appliedHashMb} MB</strong></div>
+                <div>MultiPV: gewünscht {diagnostics.configuredMultiPv} · angewendet <strong>{diagnostics.appliedMultiPv}</strong></div>
+                <div>Prozesspriorität: <strong>{diagnostics.appliedPriority}</strong> {diagnostics.activePid ? `(PID ${diagnostics.activePid})` : '(Leerlauf)'}</div>
+                <div>Gemessen (Engine): <strong>{diagnostics.measuredEngineCpuPercent.toFixed(1)} % Gesamt-PC</strong> ({diagnostics.measuredEngineSingleCorePercent} % auf 1 Kern) · System: {diagnostics.measuredSystemCpuPercent ?? '—'} %</div>
+                <div>Letzte Suche: {diagnostics.lastSearchMs} ms (Tiefe {diagnostics.lastDepth || '—'}) · Pause: {diagnostics.lastThrottlePauseMs} ms</div>
+              </div>
+            </div>
+            <div className="rounded-2xl border border-amber-500/25 bg-amber-500/8 p-3 text-[11px] text-amber-800 dark:text-amber-200">
+              <strong>Ehrlicher Hinweis zur CPU-Begrenzung:</strong> {diagnostics.cpuEnforcementHonestNote}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Über Sigma-Analyse (reale Build- & DB-Metadaten) */}
+      <section className="glass-panel rounded-3xl p-6 space-y-3 text-xs">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <Info className="h-4 w-4 text-indigo-600" /> Über Sigma-Analyse
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded-2xl bg-slate-900/4 p-3 dark:bg-white/6">
+            <div className="text-[10px] text-[var(--text-secondary)]">Programm & Version</div>
+            <div className="font-bold">
+              {diagnostics?.appName ?? (typeof __APP_NAME__ !== 'undefined' ? __APP_NAME__ : 'SIGMA-ANALYSE')} v{diagnostics?.appVersion ?? (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '—')}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/4 p-3 dark:bg-white/6">
+            <div className="text-[10px] text-[var(--text-secondary)]">Build-Datum & Git-Commit</div>
+            <div className="font-mono font-semibold">
+              {(diagnostics?.buildDate ?? (typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '')).slice(0, 10) || '—'} · {diagnostics?.gitCommit ?? (typeof __GIT_COMMIT__ !== 'undefined' ? __GIT_COMMIT__ : '—')}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/4 p-3 dark:bg-white/6">
+            <div className="text-[10px] text-[var(--text-secondary)]">Datenbank-Schema & Größe</div>
+            <div className="font-semibold">
+              v{diagnostics?.dbSchemaVersion ?? 3} · {diagnostics ? `${(diagnostics.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—'}
+            </div>
+          </div>
+        </div>
+        {diagnostics && (
+          <div className="rounded-2xl bg-slate-900/4 p-3 text-[11px] dark:bg-white/6">
+            <strong>Speicheraufteilung ({diagnostics.storage.totalGames} Partien):</strong>{' '}
+            {diagnostics.storage.detailedGames} detailliert (Rollierendes Fenster: {diagnostics.storage.detailedWindowLimit}, davon {diagnostics.storage.pinnedDetailedGames} manuell gepinnt) ·{' '}
+            {diagnostics.storage.compactGames} kompakt ·{' '}
+            {diagnostics.storage.unanalyzedGames} offen ·{' '}
+            {diagnostics.storage.variantGames} Varianten ·{' '}
+            {diagnostics.storage.trainerCardsCount} Trainingspositionen.
+            {diagnostics.storage.legacyMigratedFrom && (
+              <div className="mt-1 text-[10px] text-[var(--text-secondary)]">
+                Automatisch & verlustfrei übernommen aus: <span className="font-mono">{diagnostics.storage.legacyMigratedFrom}</span>
+              </div>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

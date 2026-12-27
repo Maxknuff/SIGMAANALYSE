@@ -1,103 +1,80 @@
-# PROJECT_PLAN.md — SIGMA-ANALYSE Performance-Update, Ressourcenoptimierung & Funktionsreparaturen
+# PROJECT_PLAN.md — SIGMA-ANALYSE v2.1.0: Zentrale DB, Rollierendes 50/450-System, Brilliant-Erkennung, Engine-Diagnose & Automatische Releases
 
-> Stand: 2026-12-27 | Repository: `Maxknuff/SIGMAANALYSE` (nicht `SIGMACHESS`) | Ziel: Drastisch geringere CPU-Last (~5–10 % Standard), blitzschnelles Training ohne Einfrieren (alle **2.340** vorhandenen Positionen erhalten), schnelle gecachte Eröffnungsdetails mit interaktiven Beispielzügen, 3-Phasen-Analysewarteschlange (letzte 5 zuerst → 500 schnell → vertiefend) ohne Duplikate, Erhalt von Chess960/Varianten und unverändertem Dashboard.
-
----
-
-## Gemessene Ausgangswerte (Vorher-Baseline auf diesem PC)
-
-Hardware: **8 logische CPU-Kerne**, **31,9 GB RAM**, echte Datenbank `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` (`4,53 MB`):
-- **Datenbestand:** `502` Partien (`500` `chess`, `2` `oddschess`), `4` fertige Analysen, `500` Einträge in `analysis_queue`, **`2.340` Trainingspositionen** (`1,35 MB JSON`).
-- **Vorher-Einstellungen in SQLite:** `resourceProfile: "balanced"`, `engineThreads: 4`, `engineHashMb: 1024`, `engineDepth: 14`, `multiPv: 3`.
-- **Vorher Stockfish 19 (`4 Threads, MultiPV 3, Tiefe 14, 1024 MB Hash`):** `1.423 ms` pro Stellung, `100 %` System-CPU-Spitzen, **keine Prozessprioritäts-Absenkung**, **keine echte CPU-Begrenzung**.
-- **Vorher `getTrainingDiagnostics()` / `buildTrainerDataFromGames()`:** **`21.398,5 ms` (21,4 Sekunden)** synchrones Blockieren des Electron-Main-Threads beim Öffnen des Trainings!
-- **Vorher Eröffnungsdetail-Klick (*Skandinavische Verteidigung*, 140 Partien):** **`5.325,3 ms` (5,3 Sekunden)** synchrones `chess.js`-Re-Parsing auf dem React-UI-Thread!
-- **Vorher reiner SQLite-Lesezugriff:** `23,6 ms` (alle Spiele) bzw. `2,24 ms` (1 Trainingskarte paginiert) → Ursache war also rein ineffizientes Parsing, fehlendes Caching & vollständiges Laden aller 2.340 Karten!
+> Stand: 2026-12-27 | Repository: `Maxknuff/SIGMAANALYSE` (nicht `SIGMACHESS`) | Zielversion: **`2.1.0`** (`v2.1.0`)
 
 ---
 
-## 1. Performance-Analyse (Root-Cause)
-- [x] Vollständige Analyse von `backgroundWorker.ts`, `stockfishEngine.ts`, `database.ts`, `main.ts`, `TrainingPage.tsx`, `OpeningsPage.tsx`.
-- [x] Reale DB- & Stockfish-19-Baseline auf `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` gemessen.
-- [x] Alle Hauptursachen eindeutig identifiziert:
-  1. 4 Threads + MultiPV 3 + Depth 14 ohne CPU-Begrenzung / ohne `PRIORITY_LOW`.
-  2. `os.cpus()` zeigte systemweite CPU als Stockfish-Auslastung an.
-  3. Alle 500 Partien sofort mit schwerer Tiefe eingereiht; fehlende Trennung `quick` vs `deep`.
-  4. `getTrainingDiagnostics()` parste synchron 502 PGNs (21,4 s Freeze!) + `TrainingPage` lud alle 2.340 Karten gleichzeitig.
-  5. `OpeningsPage` parste beim Klick alle PGNs synchron neu (5,3 s Freeze!) + fehlte interaktive Zug-für-Zug-Beispielnavigation.
-  6. `refreshAllData()` lud bei jedem fertigen Spiel alle 502 Spiele + 400 Queue-Einträge neu via IPC.
+## Bestandsaufnahme (Ausgangszustand bei v2.0.0)
+- **Laufende App entdeckt:** `SIGMA-ANALYSE-Portable-2.0.0.exe` (alter Commit `a1413cd`) lief noch aktiv mit `4 Threads / 1024 MB Hash / Tiefe 14 / MultiPV 3` und verbrauchte über 5.755 s CPU-Zeit, weil bei `d9713bd` noch kein neues GitHub-Release mit Windows-EXE veröffentlicht war.
+- **Bisherige DB:** `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` (`502` Partien: `500` `chess`, `2` `oddschess`, `2.340` Trainingspositionen, bisherige Detailanalysen auf allen Partien ohne Größenbegrenzung).
+- **Vorhandene gute Basis:** Electron 40, React 19, Vite, `node:sqlite`, nativer Stockfish 19 (`stockfish-windows-x86-64-universal.exe`), 8-stufige Klassifizierung inkl. `Brilliant`, Duty-Cycle-CPU-Drosselung, paginiertes Training (`6,71 ms`), gecachte Eröffnungen (`23,22 ms`), unverändertes Dashboard.
+- **GitHub-Tools:** `gh` CLI ist installiert und als `Maxknuff` authentifiziert (`repo`, `workflow`). Aktuell 0 Releases / 0 Tags.
 
-## 2. CPU-Optimierung
-- [x] Stockfish-Prozesspriorität unter Windows/Node absenken (`os.setPriority(pid, PRIORITY_LOW)`).
-- [x] Echter **Duty-Cycle-CPU-Governor** (`cpuLimitPercent` auf Basis der logischen Kerne & Threads — begrenzt ausschließlich den Stockfish-Prozess, nie die UI!).
-- [x] Echte Messung der **Stockfish-Prozess-CPU** (getrennt nach Gesamt-PC-% und Einzelkern-%), kein falscher `os.cpus()`-Ersatzwert, kein Polling im Leerlauf.
-- [x] 4 verständliche Ressourcenprofile:
-  - **Energiesparend (`quiet`):** 1 Thread, `cpuLimitPercent = 5 %`, konservativer Hash (`64 MB`).
-  - **Ausgewogen (`balanced`, Standard):** 1 Thread, **`cpuLimitPercent = 10 %`**, konservativer Hash (`128 MB`).
-  - **Schnell (`fast`):** bis 2 Threads, `cpuLimitPercent = 25 %`.
-  - **Maximal (`max`):** alle verfügbaren Kerne (N-1), unbegrenzt (`100 %`, nur explizit wählbar).
-- [x] Eigener CPU-Grenzwert (Slider 5–100 %) in den Einstellungen.
-- [x] Live-Engine (`evaluatePositionLive`) beendet sich nach 30 s Leerlauf automatisch.
+---
 
-## 3. Stockfish-Konfiguration
-- [x] Standardmäßig **1 Thread**, **128 MB** Hash, `MultiPV 1` für Erst-Analyse (`quick`).
-- [x] Optionale `UCI_Chess960`-Aktivierung für Chess960-Partien eingebaut.
-- [x] Sauberes Beenden aller Kindprozesse bei Pause, Leerlauf und Exit.
-- [x] Verlustfreie Migration bestehender DB von `4 Threads / 1024 MB` auf `1 Thread / 128 MB / ≤ 10 % CPU` verifiziert (`109,2 ms`).
+## Checkliste (v2.1.0)
 
-## 4. Überarbeitung der Analysewarteschlange
-- [x] Nur 1 aktiver Analysejob gleichzeitig, paginierte SQLite-Abfragen (`40` Einträge statt `400`).
-- [x] Fortschrittsanzeige gedrosselt (max. 1× alle 2 Sekunden in SQLite).
-- [x] `onDataChanged(reason)` lädt gezielt nach statt blind `refreshAllData()` mit 502 Spielen + 400 Queue-Einträgen.
-- [x] Saubere Pause/Fortsetzen/Abbruch/Neustart-Wiederherstellung.
+### 1. Lokale Datenspeicherung (`sigma-analysis.db`)
+- [x] Zentrale Datei `%APPDATA%\SIGMA-ANALYSE\sigma-analysis.db` (dauerhaftes AppData-Verzeichnis, kein Temp/Build-Ordner).
+- [x] Automatische, verlustfreie Übernahme aus `sigma-analyse.sqlite` (Legacy-Sicherungskopie bleibt unangetastet!).
+- [x] Backup & Wiederherstellung (`.db` / `.sqlite`) in den Einstellungen + Speicherort-Anzeige.
+- [x] Transaktionen (`BEGIN IMMEDIATE`), WAL-Modus, `schema_version`-Tabelle.
 
-## 5. Priorisierung der letzten fünf Partien (3-Phasen-System)
-- [x] **Phase 1 (höchste Priorität):** Neueste **5 Partien** zuerst mit **Schnell-/Erst-Analyse (`quick`)** (`1 Thread`, `Tiefe 10`, `MultiPV 1`).
-- [x] **Phase 2 (normale Priorität):** Restliche bis zu **500** geeignete Partien schrittweise mit `quick`.
-- [x] **Phase 3 (niedrige Priorität):** Vertiefende Analyse (`deep`: `Tiefe 15`, `MultiPV 3`) nachrangig für besonders relevante Partien.
+### 2. Datenbankstruktur
+- [x] Neue Tabelle `compact_analyses` für kompakte Prozentwerte älterer Partien.
+- [x] Neue Spalten auf `games`: `pgn_hash` (SHA-256) und `pinned_detailed` (manuelle Ausnahme).
+- [x] Neue Spalten auf `analyses`: `pgn_hash` für zuverlässige Idempotenz-Prüfung.
+- [x] Hilfsfunktion `getStorageBreakdown()` (Exakte Zählung: Detail / Kompakt / Gepinnt / Offen / DB-Größe).
 
-## 6. Schrittweise Analyse der letzten 500 Partien
-- [x] Kleine Batches über SQLite-Indizes; kein Voll-RAM-Load.
-- [x] Fortschritt (`quickDoneCount`, `deepDoneCount`, `pendingQuickCount`, `pendingDeepCount`) getrennt ausgewiesen.
+### 3. Verwaltung der letzten 500 Partien & 4. Detaillierte Analyse der letzten 50
+- [x] Rollierendes 50-Partien-System: Die **50 zeitlich neuesten** geeigneten Partien behalten volle Zug-für-Zug-Detailanalysen in `analyses`.
+- [x] Atomare Umstellung (`enforceRollingDetailedWindow`): Rutscht eine Partie aus den Top 50 (und ist nicht gepinnt), wird zuerst ihre reale Zusammenfassung in `compact_analyses` übertragen, danach erst die Detail-Zugliste entfernt.
+- [x] Keine Partie und keine Statistik geht jemals verloren.
+- [x] Manuelle Detailanalyse älterer Partien als `pinned_detailed = 1` Ausnahme.
 
-## 7. Vermeidung doppelter Analysen (`quick` & `deep`)
-- [x] SQLite-Tabellen `analyses` & `analysis_queue` verlustfrei auf zusammengesetzten Primärschlüssel `(game_id, profile)` migriert (`4` vorhandene Analysen als `deep` erhalten!).
-- [x] Stabile Duplikatprüfung vor jedem Queue-Insert & direkt vor Ausführung.
-- [x] Eindeutige Badges (**Schnell-Analyse** vs. **Vertiefende Analyse**) in Partienliste, Partieansicht & Warteschlange.
+### 5. Kompakte Auswertung älterer Partien (bis zu 450)
+- [x] Ressourcenschonende Schnellbewertung (`analyzeGameCompactNative`): repräsentative Stichproben über Eröffnung, Mittelspiel & Endspiel (max. ~12 Züge / 24 Positionen, Tiefe 9, 1 Thread, `MultiPV 1`).
+- [x] Alle Prozentwerte (Spielqualität, Gute Züge, Okay, Ungenauigkeiten, Fehler, Blunder, ACPL) stammen aus **tatsächlichen Stockfish-Berechnungen**.
+- [x] Eindeutige Kennzeichnung als **„Kompakte Schnellbewertung (Schätzung)“** + `brilliantChecked: false`.
 
-## 8. Training und Datenbankabfragen (2.340+ Positionen blitzschnell!)
-- [x] **Alle 2.340 bestehenden Trainingspositionen bleiben vollständig erhalten!**
-- [x] Zusätzliche skalare Spalten (`ply`, `cp_loss`, `attempts`, `successes`) & Indizes auf `trainer_cards`.
-- [x] Paginierte DB-Abfragen: `getTrainerStats()` (reines SQL `COUNT(*)`) & `getTrainerCardsPage(limit=15)` (**`6,71 ms`** statt **`21.398,5 ms`**!).
-- [x] Persistent in SQLite gecachte Diagnose (lazy geladen, kein 21,4 s Main-Thread-Freeze mehr!).
-- [x] Cleanup beim Verlassen der Trainingsseite (`stopLiveEval`).
+### 6. Brilliant-Erkennung
+- [x] `detectMaterialSacrifice()` optimiert (kein redundantes `new Chess()` in der Schleife) und nachvollziehbare Begründung mit exakten Daten (Figur, Feld, Angreifer, Bewertungsstabilität).
+- [x] **„Brilliant“** ausgeschrieben in Zugliste, Partieanalyse, Zusammenfassung (inkl. Highlight-Karte mit Sprung aufs Brett!), Kritische Momente und Statistiken.
+- [x] Auf kompakten (nicht detailliert geprüften) Partien ehrlicher Hinweis: **„Keine detaillierte Brilliant-Prüfung durchgeführt.“**
+- [x] Erweiterte Tests: Positive echte Opfer (Weiß & Schwarz) + negative Kontrollen (normaler bester Zug, einfacher Tausch, Blunder-Opfer, trivial +10).
 
-## 9. Ladezeiten und Speichernutzung
-- [x] `DesktopProvider`: entkoppelt, keine redundanten Full-Reloads.
-- [x] Code-Splitting (`React.lazy` + `Suspense`) in `src/App.tsx`.
+### 7. Analysegeschwindigkeit & Priorisierung
+- [x] **Priorität 1:** Allerneueste Partie.
+- [x] **Priorität 2:** Übrige 4 neuesten Partien (Top 5 zuerst).
+- [x] **Priorität 3:** Restliche Partien innerhalb der letzten **50** (Detailanalyse).
+- [x] **Priorität 4:** Ältere Partien bis 500 (**kompakte Schnellbewertung**).
+- [x] Idempotenz-Schlüssel aus `gameId` + `pgnHash` + `profile` + `engineVersion` — keine unnötigen Wiederholungen.
 
-## 10. Eröffnungsdetails und Beispielpartien
-- [x] Persistenter SQLite-Cache `opening_stats_cache` (`0,03 ms` warm!) + `getOpeningDetail()` mit `opening_seq`/schneller Regex-Extraktion (**`23,22 ms`** statt **`5.325,3 ms`** für 140 Partien!).
-- [x] **Interaktives Beispielbrett** im Eröffnungsmodal mit **Start / Zurück / Vorwärts / Ende-Navigation** & deutscher Zug-für-Zug-Erklärung.
-- [x] Klare Trennung zwischen **Theoriebeispiel** und **deinen eigenen real gespielten Partien**.
+### 8. Stockfish-Version & Konfiguration & 9. Ressourcenbegrenzung
+- [x] Echte UCI-Daten (`id name`, `id author`, gemeldete Engine-Optionen) direkt aus der gestarteten Engine auslesen.
+- [x] Standardwerte unverändert konservativ: `1 Thread`, `128 MB Hash`, `cpuLimitPercent = 10 %`, `PRIORITY_LOW`, Duty-Cycle-Pause.
+- [x] Ehrliche Beschreibung der CPU-Begrenzung (kein falsches OS-Hard-Cap-Versprechen).
 
-## 11. Chess960 & Varianten / Fehlerbehandlung
-- [x] Alle Varianten (`oddschess`, `chess960`) bleiben vollständig erhalten (`includeVariants` standardmäßig `true`, `502 = 500 chess + 2 oddschess`).
-- [x] `UCI_Chess960`-Unterstützung in `NativeStockfishEngine`.
-- [x] Robuste Fehlerbehandlung gegen defekte PGNs, Engine-Abstürze und einzelne ungültige Trainingspositionen.
+### 10. Einstellungen und Diagnose
+- [x] Neuer Bereich **„Engine-Informationen und Diagnose“** mit klarer Trennung: *Gewünscht* vs. *Technisch angewendet* vs. *Tatsächlich gemessen*.
+- [x] Exportierbarer technischer **Diagnosebericht (JSON)** ohne Zugangsdaten.
+- [x] Neuer Bereich **„Über Sigma-Analyse“** mit realer `appVersion`, `buildDate`, `gitCommit`, `stockfishVersion`, `dbSchemaVersion` und `dbPath`.
 
-## 12. Dashboard erhalten & Regressionstests
-- [x] Dashboard-Layout, Diagramme & Informationsstruktur unverändert beibehalten.
-- [x] Echter Vorher/Nachher-Benchmark auf DB-Kopie & realem Stockfish 19:
-  - Training öffnen: `21.398,5 ms` → **`6,71 ms`** (**3.189× schneller**)
-  - Eröffnungsdetail (140 Partien): `5.325,3 ms` → **`23,22 ms`** (**229× schneller**)
-  - Eröffnungsstatistiken (warm): `14,8 ms` → **`0,03 ms`** (**493× schneller**)
-  - Stockfish-CPU (8 Kerne): `4 Threads / 1024 MB / bis 100 %` → **`1 Thread / 128 MB / 8,8 % Gesamt-PC-CPU`** (Limit `10 %`)
-- [x] TypeScript (`tsc --noEmit` + `tsc -p tsconfig.electron.json --noEmit`): 0 Fehler.
-- [x] ESLint (`npm.cmd run lint`): 0 Fehler, 0 Warnungen.
-- [x] Unit- & SQLite-Tests (`npm.cmd test`): `5/5` Dateien, **`21/21` Tests bestanden**.
-- [x] Produktionsbuild (`npm.cmd run build`) verifiziert (Exit 0, Code-Splitting aktiv).
-- [ ] Änderungen sauber committen und auf `Maxknuff/SIGMAANALYSE` (`main`) pushen.
+### 11. Versionsverwaltung
+- [x] Version erhöht: **`2.0.0` → `2.1.0`**.
+- [x] Build-Zeit-Metadaten dynamisch in Electron & Renderer injiziert (keine fest eingetragenen Versionsstrings).
+- [x] `CHANGELOG.md` angelegt und gepflegt.
 
-## 13. GitHub-Upload
-- [ ] Push auf `Maxknuff/SIGMAANALYSE` (`main`) durchführen.
+### 12. Windows-Build & 13. GitHub-Release
+- [x] Produktionsbuild (`npm.cmd run build`) erfolgreich.
+- [ ] Windows-Installer & portable EXE gebaut (`npm.cmd run dist:win`).
+- [ ] Gebaute EXE lokal smoke-getestet (Start, DB-Öffnung, Version, sauberer Exit).
+- [ ] Git-Commit auf `main` gepusht, Git-Tag `v2.1.0` erstellt & gepusht.
+- [ ] GitHub-Release **`v2.1.0`** mit **beiden Windows-EXEs** als Assets und Changelog veröffentlicht & via `gh release view v2.1.0` verifiziert.
+
+### 14. Regressionstests
+- [x] `npm.cmd run typecheck` (0 Fehler).
+- [x] `npm.cmd run lint` (0 Fehler).
+- [x] `npm.cmd test` (`5/5` Dateien, `24/24` Tests bestanden inkl. neuer Tests für `sigma-analysis.db`, rollierendes 50er-System, `pinned_detailed`, kompakte Analyse, Idempotenz, Brilliant).
+- [x] Realer Stockfish-19-Test (`Stockfish 19`, `34 ms` bei Tiefe 9 / 1 Thread / `PRIORITY_LOW`, `98,3 MB`).
+- [x] `DashboardPage.tsx` Layout/Design unverändert erhalten.

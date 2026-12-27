@@ -95,6 +95,58 @@ describe('evalMath: 8-tier classification, perspectives & Brilliant detection', 
     expect(res.brilliantReason).toBeUndefined();
   });
 
+  it('detects a genuine Black-perspective tactical sacrifice (...Bxh2+) as Brilliant', () => {
+    const fen = 'rnbq1rk1/ppp2ppp/4p3/3p4/3P4/3BPN2/PPP2PPP/RNBQ1RK1 b - - 0 1';
+    // Mirror Greek Gift for Black: bishop on d6 takes h2
+    const blackFen = 'rnbq1rk1/ppp2ppp/3bpn2/3p4/3P4/4PN2/PPP2PPP/RNBQ1RK1 b - - 0 1';
+    const sac = detectMaterialSacrifice(blackFen, 'd6h2');
+    expect(sac.isSacrifice).toBe(true);
+    const res = evaluateMoveLoss(
+      { type: 'cp', value: -90 },
+      { type: 'cp', value: -350 },
+      'black',
+      'd6h2',
+      'd6h2',
+      {
+        fenBefore: blackFen,
+        pvLines: [
+          { multipv: 1, depth: 15, score: { type: 'cp', value: -350 }, pvUci: ['d6h2'], pvSan: ['Bxh2+'] },
+          { multipv: 2, depth: 15, score: { type: 'cp', value: -40 }, pvUci: ['b8c6'], pvSan: ['Nc6'] },
+        ],
+      }
+    );
+    expect(res.classification).toBe('brilliant');
+    expect(res.brilliantReason).toBeDefined();
+    expect(fen.length).toBeGreaterThan(0);
+  });
+
+  it('rejects blunder sacrifices and trivially crushing positions as NOT Brilliant', () => {
+    const fen = 'rnbq1rk1/ppp2ppp/4pn2/3p4/3P4/3BPN2/PPP2PPP/RNBQ1RK1 w - - 0 1';
+    // Bad sacrifice: drops huge eval
+    const blunder = evaluateMoveLoss(
+      { type: 'cp', value: 50 },
+      { type: 'cp', value: -450 },
+      'white',
+      'd3h7',
+      'b1c3',
+      { fenBefore: fen }
+    );
+    expect(blunder.classification).toBe('blunder');
+    expect(blunder.brilliantReason).toBeUndefined();
+
+    // Trivially crushing (+9.0): should NOT label ordinary piece offer Brilliant
+    const trivial = evaluateMoveLoss(
+      { type: 'cp', value: 900 },
+      { type: 'cp', value: 920 },
+      'white',
+      'd3h7',
+      'd3h7',
+      { fenBefore: fen }
+    );
+    expect(trivial.classification).toBe('best');
+    expect(trivial.brilliantReason).toBeUndefined();
+  });
+
   it('handles forced mate transitions properly', () => {
     const allowed = evaluateMoveLoss({ type: 'cp', value: 20 }, { type: 'mate', value: -3 }, 'white', 'f2f3', 'g1f3');
     expect(allowed.allowedMate).toBe(true);

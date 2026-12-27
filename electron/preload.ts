@@ -4,6 +4,10 @@ import type { SigmaDesktopApi } from '../src/types/ipc';
 const api: SigmaDesktopApi = {
   getSystemResources: () => ipcRenderer.invoke('system:resources'),
   getPathsInfo: () => ipcRenderer.invoke('system:paths'),
+  getAppBuildInfo: () => ipcRenderer.invoke('system:buildInfo'),
+  getStorageBreakdown: () => ipcRenderer.invoke('system:storageBreakdown'),
+  getEngineDiagnostics: () => ipcRenderer.invoke('stockfish:diagnostics'),
+  exportDiagnosticsReport: () => ipcRenderer.invoke('stockfish:exportDiagnostics'),
   openPathInExplorer: (targetPath) => ipcRenderer.invoke('system:openPath', targetPath),
   openExternalUrl: (url) => ipcRenderer.invoke('system:openExternal', url),
 
@@ -30,6 +34,10 @@ const api: SigmaDesktopApi = {
   getAnalyses: () => ipcRenderer.invoke('db:getAnalyses'),
   getAnalysisByGameId: (gameId, profile) =>
     ipcRenderer.invoke('db:getAnalysisByGameId', gameId, profile),
+  getCompactAnalysisByGameId: (gameId) =>
+    ipcRenderer.invoke('db:getCompactAnalysisByGameId', gameId),
+  setGamePinnedDetailed: (gameId, pinned) =>
+    ipcRenderer.invoke('db:setGamePinnedDetailed', gameId, pinned),
   clearAllData: (onlyCurrentUser) => ipcRenderer.invoke('db:clearAll', onlyCurrentUser),
 
   getOpeningStatsCached: (colorFilter) =>

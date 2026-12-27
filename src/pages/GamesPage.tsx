@@ -247,14 +247,18 @@ export const GamesPage: React.FC = () => {
                       {g.analyzed ? (
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            g.hasDeepAnalysis || g.analysisProfile === 'deep'
+                            g.analysisTier === 'compact' || g.analysisProfile === 'compact'
+                              ? 'bg-amber-500/14 text-amber-700 dark:text-amber-300'
+                              : g.hasDeepAnalysis || g.analysisProfile === 'deep'
                               ? 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
                               : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
                           }`}
                         >
-                          {g.hasDeepAnalysis || g.analysisProfile === 'deep'
+                          {g.analysisTier === 'compact' || g.analysisProfile === 'compact'
+                            ? 'Kompakt'
+                            : g.hasDeepAnalysis || g.analysisProfile === 'deep'
                             ? 'Vertiefend'
-                            : 'Schnell-Analyse'}{' '}
+                            : 'Detailanalyse'}{' '}
                           · {g.accuracyEstimateUser?.toFixed(1)}%
                         </span>
                       ) : g.hasChessComAnnotations ? (
@@ -266,9 +270,14 @@ export const GamesPage: React.FC = () => {
                           Chess.com-Spieldaten
                         </span>
                       )}
-                      {Boolean(g.brilliantCount && g.brilliantCount > 0) && (
+                      {g.brilliantChecked !== false && Boolean(g.brilliantCount && g.brilliantCount > 0) && (
                         <span className="rounded-full bg-cyan-500/16 px-2 py-0.5 text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
                           {g.brilliantCount}× Brilliant
+                        </span>
+                      )}
+                      {g.pinnedDetailed && (
+                        <span className="rounded-full bg-indigo-500/14 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          Gepinnt
                         </span>
                       )}
                     </div>

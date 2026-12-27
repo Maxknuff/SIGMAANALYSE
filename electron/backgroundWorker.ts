@@ -1,19 +1,38 @@
+import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
+import path from 'node:path';
 import type {
   AnalysisProfile,
+  AppBuildInfo,
   BackgroundQueueStatus,
+  EngineDiagnostics,
   EngineIntensity,
   ImportProgress,
 } from '@/types/chess';
 import {
+  DB_SCHEMA_VERSION,
+  DETAILED_WINDOW_LIMIT,
   getProfileEngineParams,
   getResourcePreset,
   type LocalDatabase,
 } from './database';
-import { analyzeGameNative, NativeStockfishEngine } from './stockfishEngine';
+import {
+  analyzeGameCompactNative,
+  analyzeGameNative,
+  NativeStockfishEngine,
+} from './stockfishEngine';
 import type { StockfishManager } from './stockfishManager';
 import { importChessComArchiveGames, syncProfile } from './chesscomClient';
+
+function readBuildMeta(): { appName: string; appVersion: string; buildDate: string; gitCommit: string } {
+  return {
+    appName: typeof __APP_NAME__ !== 'undefined' ? __APP_NAME__ : 'SIGMA-ANALYSE',
+    appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.0',
+    buildDate: typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : new Date().toISOString(),
+    gitCommit: typeof __GIT_COMMIT__ !== 'undefined' ? __GIT_COMMIT__ : 'dev',
+  };
+}
 
 export class BackgroundQueueManager {
   private engine: NativeStockfishEngine | null = null;
@@ -30,7 +49,7 @@ export class BackgroundQueueManager {
 
   private currentGameId: string | null = null;
   private currentProfile: AnalysisProfile | null = null;
-  private currentPhase: 0 | 1 | 2 | 3 = 0;
+  private currentPhase: 0 | 1 | 2 | 3 | 4 = 0;
   private currentOpponent: string | null = null;
   private currentPly = 0;
   private totalPlies = 0;
@@ -40,6 +59,16 @@ export class BackgroundQueueManager {
   private currentNps = 0;
   private lastThrottlePauseMs = 0;
   private lastQueuePersistTs = 0;
+
+  // Snapshot of last real UCI-reported engine runtime values (persisted even when idle)
+  private lastEngineVersion: string | null = null;
+  private lastEngineAuthor: string | null = null;
+  private lastAppliedThreads = 1;
+  private lastAppliedHashMb = 128;
+  private lastAppliedMultiPv = 2;
+  private lastAppliedPriority: 'BELOW_NORMAL' | 'NORMAL' = 'BELOW_NORMAL';
+  private lastSearchMs = 0;
+  private lastMeasuredDepth = 0;
 
   private lastSyncAt: number | null = null;
   private syncStatusMessage = 'Bereit';
@@ -178,7 +207,15 @@ export class BackgroundQueueManager {
     const settings = this.db.getSettings();
     const counts = settings.username
       ? this.db.getGameCounts(settings.username)
-      : { imported: 0, analyzed: 0, standard: 0, quickDone: 0, deepDone: 0 };
+      : {
+          imported: 0,
+          analyzed: 0,
+          standard: 0,
+          quickDone: 0,
+          deepDone: 0,
+          detailedDone: 0,
+          compactDone: 0,
+        };
     const qCounts = this.db.getQueueCounts();
     const params = this.getActiveEngineParams();
     const sf = this.stockfishManager.getStatus();
@@ -197,11 +234,14 @@ export class BackgroundQueueManager {
       activeProfile: this.currentProfile,
       importedCount: counts.standard,
       analyzedCount: counts.analyzed,
+      detailedDoneCount: counts.detailedDone,
+      compactDoneCount: counts.compactDone,
       quickDoneCount: counts.quickDone,
       deepDoneCount: counts.deepDone,
       pendingCount: qCounts.pending,
       pendingQuickCount: qCounts.pendingQuick,
       pendingDeepCount: qCounts.pendingDeep,
+      pendingCompactCount: qCounts.pendingCompact,
       errorCount: qCounts.error,
       currentGameId: this.currentGameId,
       currentOpponent: this.currentOpponent,
@@ -218,7 +258,7 @@ export class BackgroundQueueManager {
       activeThreads: params.threads,
       activeHashMb: params.hashMb,
       activeIntensity: params.intensity,
-      engineVersion: sf.version,
+      engineVersion: this.lastEngineVersion || sf.version,
       engineCpuPercent: this.loopRunning && !this.paused ? this.engineCpuPercent : 0,
       engineSingleCorePercent: this.loopRunning && !this.paused ? this.engineSingleCorePercent : 0,
       systemCpuPercent: this.sampleSystemCpuPercent(),
@@ -227,6 +267,101 @@ export class BackgroundQueueManager {
       freeRamMb: Math.round(os.freemem() / (1024 * 1024)),
       totalRamMb: Math.round(os.totalmem() / (1024 * 1024)),
       recentErrors: this.recentErrors.slice(0, 6),
+    };
+  }
+
+  getAppBuildInfo(): AppBuildInfo {
+    const meta = readBuildMeta();
+    const sf = this.stockfishManager.getStatus();
+    return {
+      appName: meta.appName,
+      appVersion: meta.appVersion,
+      buildDate: meta.buildDate,
+      gitCommit: meta.gitCommit,
+      dbSchemaVersion: DB_SCHEMA_VERSION,
+      dbPath: this.db.dbPath,
+      stockfishVersion: this.lastEngineVersion || sf.version,
+      platform: process.platform,
+      arch: process.arch,
+    };
+  }
+
+  getEngineDiagnostics(): EngineDiagnostics {
+    const meta = readBuildMeta();
+    const settings = this.db.getSettings();
+    const sf = this.stockfishManager.getStatus();
+    const params = this.getActiveEngineParams();
+    const runtime = this.engine?.getRuntimeInfo();
+    const storage = this.db.getStorageBreakdown(settings.username);
+
+    let binarySizeBytes: number | null = null;
+    let buildVariant = 'Unbekannt';
+    if (sf.binaryPath && fs.existsSync(sf.binaryPath)) {
+      try {
+        binarySizeBytes = fs.statSync(sf.binaryPath).size;
+      } catch {
+        // ignore
+      }
+      const base = path.basename(sf.binaryPath);
+      if (/universal/i.test(base)) buildVariant = 'x86-64 Universal';
+      else if (/avx2/i.test(base)) buildVariant = 'x86-64 AVX2';
+      else if (/arm64/i.test(base)) buildVariant = 'ARM64';
+      else buildVariant = base;
+    }
+
+    const appliedThreads = runtime?.alive ? runtime.threads : this.lastAppliedThreads;
+    const appliedHashMb = runtime?.alive ? runtime.hashMb : this.lastAppliedHashMb;
+    const appliedMultiPv = runtime?.alive ? runtime.multiPv : this.lastAppliedMultiPv;
+    const appliedPriority: EngineDiagnostics['appliedPriority'] = runtime?.alive
+      ? runtime.lowPriority
+        ? 'BELOW_NORMAL'
+        : 'NORMAL'
+      : this.lastAppliedPriority;
+
+    return {
+      installed: sf.installed,
+      installedVersion: sf.version,
+      lastStartedVersion: runtime?.engineName || this.lastEngineVersion || sf.version,
+      engineAuthor: runtime?.engineAuthor || this.lastEngineAuthor,
+      binaryPath: sf.binaryPath,
+      binarySizeBytes,
+      buildVariant,
+      architecture: `${process.platform}/${process.arch}`,
+      configuredProfile: settings.resourceProfile,
+      configuredCpuLimitPercent: params.cpuLimitPercent,
+      configuredThreads: params.threads,
+      configuredHashMb: params.hashMb,
+      configuredMultiPv: params.multiPv,
+      appliedThreads,
+      appliedHashMb,
+      appliedMultiPv,
+      appliedPriority,
+      cpuEnforcementMethod:
+        params.cpuLimitPercent >= 99
+          ? 'Keine Begrenzung (Profil Maximal)'
+          : 'Prozesspriorität (BELOW_NORMAL) + exakte Duty-Cycle-Pause zwischen Stellungen',
+      cpuEnforcementHonestNote:
+        params.cpuLimitPercent >= 99
+          ? 'Die Engine darf im Profil „Maximal“ alle zugewiesenen Threads ohne Pause nutzen.'
+          : `Die Begrenzung auf ${params.cpuLimitPercent} % Gesamt-PC-CPU ist eine zeitgemittelte Drosselung zwischen Stellungen (kein hartes Windows-Job-Object-OS-Limit). Während einer einzelnen kurzen Stellungssuche kann ein Kern kurzzeitig höher ausgelastet sein.`,
+      isEngineProcessRunning: Boolean(runtime?.alive),
+      activePid: runtime?.pid ?? null,
+      measuredEngineCpuPercent: this.loopRunning && !this.paused ? this.engineCpuPercent : 0,
+      measuredEngineSingleCorePercent:
+        this.loopRunning && !this.paused ? this.engineSingleCorePercent : 0,
+      measuredSystemCpuPercent: this.sampleSystemCpuPercent(),
+      lastSearchMs: runtime?.alive ? runtime.lastSearchMs : Math.round(this.lastSearchMs),
+      lastDepth: runtime?.alive ? runtime.lastDepth : this.lastMeasuredDepth,
+      lastThrottlePauseMs: this.lastThrottlePauseMs,
+      appName: meta.appName,
+      appVersion: meta.appVersion,
+      buildDate: meta.buildDate,
+      gitCommit: meta.gitCommit,
+      dbSchemaVersion: DB_SCHEMA_VERSION,
+      dbPath: this.db.dbPath,
+      dbSizeBytes: storage.dbSizeBytes,
+      storage,
+      generatedAt: new Date().toISOString(),
     };
   }
 
@@ -301,37 +436,70 @@ export class BackgroundQueueManager {
   }
 
   /**
-   * Three-phase incremental enqueueing:
-   * - Phase 1 (highest): newest 5 unanalyzed games with lightweight `quick` pass
-   * - Phase 2 (normal): remaining games up to `limit` (default 500) with lightweight `quick` pass
-   * - Never creates duplicates for already completed or already pending jobs!
+   * 4-Priority Rolling 50/450 Enqueueing:
+   * - Priority 1 (phase 1, prio 3000): Newest 1 game (detailed move-by-move)
+   * - Priority 2 (phase 2, prio 2000): Next 4 newest games (top 5 total, detailed)
+   * - Priority 3 (phase 3, prio 1000): Remaining games inside the newest 50 (detailed)
+   * - Priority 4 (phase 4, prio 100):  Older games up to `limit` (default 500) -> compact rapid evaluation!
+   * Strictly idempotent via gameId + pgnHash + profile + engineVersion!
    */
   enqueuePendingBackfill(limit?: number): number {
     const settings = this.db.getSettings();
     if (!settings.username) return 0;
     const cap = limit ?? settings.backfillLimit ?? 500;
-    const ids = this.db.getNewestUnanalyzedGameIds(settings.username, cap, 'quick');
+    const sfVersion = this.lastEngineVersion || this.stockfishManager.getStatus().version;
+
+    // First enforce the rolling 50-game detailed window so already-stored excess details compress safely
+    this.db.enforceRollingDetailedWindow(settings.username, DETAILED_WINDOW_LIMIT);
+
+    const top50Ids = this.db.getTopEligibleGameIds(settings.username, DETAILED_WINDOW_LIMIT);
     const quickParams = this.getActiveEngineParams('quick');
+    const compactParams = this.getActiveEngineParams('compact');
 
-    const top5 = ids.slice(0, 5);
-    const rest = ids.slice(5);
+    const newest1 = top50Ids.slice(0, 1);
+    const next4 = top50Ids.slice(1, 5);
+    const restTop50 = top50Ids.slice(5);
 
-    const added1 = this.db.enqueueGames(top5, {
+    const added1 = this.db.enqueueGames(newest1, {
       profile: 'quick',
       phase: 1,
+      priority: 3000,
+      intensity: quickParams.intensity,
+      targetDepth: quickParams.depth,
+      engineVersion: sfVersion,
+    });
+    const added2 = this.db.enqueueGames(next4, {
+      profile: 'quick',
+      phase: 2,
+      priority: 2000,
+      intensity: quickParams.intensity,
+      targetDepth: quickParams.depth,
+      engineVersion: sfVersion,
+    });
+    const added3 = this.db.enqueueGames(restTop50, {
+      profile: 'quick',
+      phase: 3,
       priority: 1000,
       intensity: quickParams.intensity,
       targetDepth: quickParams.depth,
-    });
-    const added2 = this.db.enqueueGames(rest, {
-      profile: 'quick',
-      phase: 2,
-      priority: 200,
-      intensity: quickParams.intensity,
-      targetDepth: quickParams.depth,
+      engineVersion: sfVersion,
     });
 
-    const total = added1 + added2;
+    const olderIds = this.db.getCompactCandidateGameIds(
+      settings.username,
+      cap,
+      DETAILED_WINDOW_LIMIT
+    );
+    const added4 = this.db.enqueueGames(olderIds, {
+      profile: 'compact',
+      phase: 4,
+      priority: 100,
+      intensity: 'fast',
+      targetDepth: compactParams.depth,
+      engineVersion: sfVersion,
+    });
+
+    const total = added1 + added2 + added3 + added4;
     this.emit(true);
     if ((total > 0 || this.db.getQueueCounts().pending > 0) && !this.paused) {
       void this.startLoop();
@@ -339,17 +507,23 @@ export class BackgroundQueueManager {
     return total;
   }
 
-  enqueueDeepPass(limit = 30): number {
+  enqueueDeepPass(limit = 15): number {
     const settings = this.db.getSettings();
     if (!settings.username) return 0;
-    const ids = this.db.getDeepPassCandidates(settings.username, limit);
+    const sfVersion = this.lastEngineVersion || this.stockfishManager.getStatus().version;
+    // Deep upgrade applies only to games inside the rolling top 50!
+    const top50 = this.db.getTopEligibleGameIds(settings.username, DETAILED_WINDOW_LIMIT);
+    const needDeep = top50
+      .filter((id) => !this.db.hasCompletedAnalysis(id, 'deep'))
+      .slice(0, limit);
     const deepParams = this.getActiveEngineParams('deep');
-    const added = this.db.enqueueGames(ids, {
+    const added = this.db.enqueueGames(needDeep, {
       profile: 'deep',
       phase: 3,
-      priority: 50,
+      priority: 500,
       intensity: deepParams.intensity,
       targetDepth: deepParams.depth,
+      engineVersion: sfVersion,
     });
     this.emit(true);
     if (added > 0 && !this.paused) {
@@ -359,7 +533,7 @@ export class BackgroundQueueManager {
   }
 
   enqueueAllUnanalyzed(): number {
-    return this.enqueuePendingBackfill(5000);
+    return this.enqueuePendingBackfill(2000);
   }
 
   prioritizeGame(
@@ -369,15 +543,31 @@ export class BackgroundQueueManager {
     profileOverride?: AnalysisProfile
   ): void {
     const profile: AnalysisProfile =
-      profileOverride ?? (intensityOverride === 'deep' ? 'deep' : intensityOverride === 'fast' ? 'quick' : 'deep');
+      profileOverride ??
+      (intensityOverride === 'deep' ? 'deep' : intensityOverride === 'fast' ? 'quick' : 'deep');
     const params = this.getActiveEngineParams(profile);
     const targetDepth =
-      intensityOverride === 'fast' ? 10 : intensityOverride === 'deep' ? Math.max(15, params.depth) : params.depth;
+      intensityOverride === 'fast'
+        ? 10
+        : intensityOverride === 'deep'
+        ? Math.max(15, params.depth)
+        : params.depth;
+
+    // Manual detailed request on an older game pins it so the rolling 50 window preserves it!
+    if (profile === 'quick' || profile === 'deep') {
+      const settings = this.db.getSettings();
+      if (settings.username) {
+        const top50 = new Set(this.db.getTopEligibleGameIds(settings.username, DETAILED_WINDOW_LIMIT));
+        if (!top50.has(gameId)) {
+          this.db.setGamePinnedDetailed(gameId, true);
+        }
+      }
+    }
 
     this.db.enqueueGames([gameId], {
       profile,
       phase: 1,
-      priority: 3000,
+      priority: 4000,
       intensity: intensityOverride ?? params.intensity,
       targetDepth,
       forceRequeue: forceReanalyze,
@@ -483,6 +673,13 @@ export class BackgroundQueueManager {
       chess960,
       lowPriority: params.lowPriority,
     });
+    const rt = this.engine.getRuntimeInfo();
+    this.lastEngineVersion = rt.engineName;
+    this.lastEngineAuthor = rt.engineAuthor;
+    this.lastAppliedThreads = rt.threads;
+    this.lastAppliedHashMb = rt.hashMb;
+    this.lastAppliedMultiPv = rt.multiPv;
+    this.lastAppliedPriority = rt.lowPriority ? 'BELOW_NORMAL' : 'NORMAL';
     return this.engine;
   }
 
@@ -540,29 +737,7 @@ export class BackgroundQueueManager {
 
     try {
       while (!this.paused && !this.suspendedBySystem) {
-        let next = this.db.getNextPendingQueueItem();
-
-        // When Phase 1 & 2 (quick) are done and user enabled Phase 3, queue small batch of deep candidates
-        if (!next) {
-          const settings = this.db.getSettings();
-          if (settings.enableDeepPass && settings.username) {
-            const deepCandidates = this.db.getDeepPassCandidates(settings.username, 5);
-            if (deepCandidates.length > 0) {
-              const deepParams = this.getActiveEngineParams('deep');
-              const added = this.db.enqueueGames(deepCandidates, {
-                profile: 'deep',
-                phase: 3,
-                priority: 50,
-                intensity: deepParams.intensity,
-                targetDepth: deepParams.depth,
-              });
-              if (added > 0) {
-                next = this.db.getNextPendingQueueItem();
-              }
-            }
-          }
-        }
-
+        const next = this.db.getNextPendingQueueItem();
         if (!next) break;
 
         const game = this.db.getGameById(next.gameId);
@@ -574,9 +749,12 @@ export class BackgroundQueueManager {
           continue;
         }
 
-        // Strict duplicate guard right before executing!
-        if (this.db.hasCompletedAnalysis(game.id, next.profile) && next.priority < 2500) {
-          this.db.updateQueueItem(game.id, next.profile, { status: 'done' });
+        // Strict duplicate guard right before executing (checks gameId + pgnHash + profile)
+        if (
+          this.db.isAnalysisCurrent(game.id, game.pgnHash || '', next.profile, this.lastEngineVersion) &&
+          next.priority < 3500
+        ) {
+          this.db.updateQueueItem(next.gameId, next.profile, { status: 'done' });
           continue;
         }
 
@@ -588,7 +766,7 @@ export class BackgroundQueueManager {
         this.currentPhase = next.phase;
         this.currentOpponent = game.opponentName;
         this.currentPly = 0;
-        this.totalPlies = game.plyCount;
+        this.totalPlies = next.profile === 'compact' ? Math.min(12, Math.max(1, game.moveCount)) : game.plyCount;
         this.currentDepth = 0;
         this.targetDepth = depth;
         this.currentNps = 0;
@@ -597,7 +775,7 @@ export class BackgroundQueueManager {
         this.db.updateQueueItem(game.id, next.profile, {
           status: 'running',
           currentPly: 0,
-          totalPlies: game.plyCount,
+          totalPlies: this.totalPlies,
           targetDepth: depth,
           error: null,
         });
@@ -610,52 +788,92 @@ export class BackgroundQueueManager {
           const engine = await this.ensureNativeEngine(next.profile, game.rules === 'chess960');
           this.db.updateQueueItem(game.id, next.profile, { engineVersion: engine.engineName });
 
-          const analysis = await analyzeGameNative({
-            engine,
-            game,
-            profile: next.profile,
-            intensity: next.intensity || params.intensity,
-            depth,
-            moveTimeMs: params.moveTimeMs,
-            multiPv: next.profile === 'quick' ? 1 : params.multiPv,
-            threads: params.threads,
-            cpuLimitPercent: params.cpuLimitPercent,
-            signal: ctrl.signal,
-            isPaused: () => this.paused || this.suspendedBySystem,
-            onProgress: (p) => {
-              this.currentPly = p.currentPly;
-              this.totalPlies = p.totalPlies;
-              this.currentDepth = p.currentDepth;
-              this.currentNps = p.nps;
-              this.lastThrottlePauseMs = p.pauseMs;
-              this.positionsEvaluated++;
+          if (next.profile === 'compact') {
+            // Fast representative compact evaluation for older games (beyond top 50)!
+            const compact = await analyzeGameCompactNative({
+              engine,
+              game,
+              depth,
+              threads: params.threads,
+              cpuLimitPercent: params.cpuLimitPercent,
+              maxSamples: 12,
+              signal: ctrl.signal,
+              isPaused: () => this.paused || this.suspendedBySystem,
+              onProgress: (p) => {
+                this.currentPly = p.currentPly;
+                this.totalPlies = p.totalPlies;
+                this.currentDepth = p.currentDepth;
+                this.currentNps = p.nps;
+                this.lastThrottlePauseMs = p.pauseMs;
+                this.lastMeasuredDepth = p.currentDepth;
+                this.lastSearchMs = engine.lastSearchMs;
+                this.positionsEvaluated++;
+                this.emit(false);
+              },
+            });
 
-              const now = Date.now();
-              if (now - this.lastQueuePersistTs >= 2000 || p.currentPly >= p.totalPlies) {
-                this.lastQueuePersistTs = now;
-                this.db.updateQueueItem(game.id, next.profile, {
-                  currentPly: p.currentPly,
-                  totalPlies: p.totalPlies,
-                  currentDepth: p.currentDepth,
-                });
-              }
-              this.emit(false);
-            },
-          });
+            this.db.saveCompactAnalysis(compact);
+            this.db.updateQueueItem(game.id, next.profile, {
+              status: 'done',
+              currentPly: compact.sampledMoves,
+              currentDepth: compact.depth,
+              engineVersion: compact.engineVersion,
+              error: null,
+            });
+            this.hooks.onDataChanged('analysis');
+          } else {
+            // Full move-by-move detailed analysis (top 50 rolling window or manually pinned!)
+            const analysis = await analyzeGameNative({
+              engine,
+              game,
+              profile: next.profile,
+              intensity: next.intensity || params.intensity,
+              depth,
+              moveTimeMs: params.moveTimeMs,
+              multiPv: params.multiPv,
+              threads: params.threads,
+              cpuLimitPercent: params.cpuLimitPercent,
+              signal: ctrl.signal,
+              isPaused: () => this.paused || this.suspendedBySystem,
+              onProgress: (p) => {
+                this.currentPly = p.currentPly;
+                this.totalPlies = p.totalPlies;
+                this.currentDepth = p.currentDepth;
+                this.currentNps = p.nps;
+                this.lastThrottlePauseMs = p.pauseMs;
+                this.lastMeasuredDepth = p.currentDepth;
+                this.lastSearchMs = engine.lastSearchMs;
+                this.positionsEvaluated++;
 
-          this.db.saveAnalysis(analysis);
-          this.db.updateQueueItem(game.id, next.profile, {
-            status: 'done',
-            currentPly: game.plyCount,
-            currentDepth: depth,
-            engineVersion: analysis.engineVersion,
-            error: null,
-          });
-          this.hooks.onDataChanged('analysis');
+                const now = Date.now();
+                if (now - this.lastQueuePersistTs >= 2000 || p.currentPly >= p.totalPlies) {
+                  this.lastQueuePersistTs = now;
+                  this.db.updateQueueItem(game.id, next.profile, {
+                    currentPly: p.currentPly,
+                    totalPlies: p.totalPlies,
+                    currentDepth: p.currentDepth,
+                  });
+                }
+                this.emit(false);
+              },
+            });
+
+            this.db.saveAnalysis(analysis);
+            // Enforce rolling 50 detailed window atomically (older unpinned game demotes cleanly to compact!)
+            this.db.enforceRollingDetailedWindow(game.ownerUsername, DETAILED_WINDOW_LIMIT);
+            this.db.updateQueueItem(game.id, next.profile, {
+              status: 'done',
+              currentPly: game.plyCount,
+              currentDepth: depth,
+              engineVersion: analysis.engineVersion,
+              error: null,
+            });
+            this.hooks.onDataChanged('analysis');
+          }
 
           // Gentle breather between games so PC stays responsive
           if (params.cpuLimitPercent < 99) {
-            await new Promise((r) => setTimeout(r, 350));
+            await new Promise((r) => setTimeout(r, 300));
           }
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') {

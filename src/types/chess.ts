@@ -2,7 +2,8 @@ export type GameResult = 'win' | 'loss' | 'draw';
 export type TimeClass = 'bullet' | 'blitz' | 'rapid' | 'daily' | 'other';
 export type PlayerColor = 'white' | 'black';
 export type EngineIntensity = 'fast' | 'standard' | 'deep';
-export type AnalysisProfile = 'quick' | 'deep';
+export type AnalysisProfile = 'quick' | 'deep' | 'compact';
+export type AnalysisTier = 'detailed' | 'compact' | 'none';
 export type ResourceProfile = 'quiet' | 'balanced' | 'fast' | 'max' | 'custom';
 export type BoardTheme = 'slate' | 'wood' | 'sage' | 'ocean';
 export type GamePhase = 'opening' | 'middlegame' | 'endgame';
@@ -128,6 +129,7 @@ export interface PhaseStats {
 export interface StoredAnalysis {
   gameId: string;
   profile?: AnalysisProfile; // 'quick' (Erst-Analyse) | 'deep' (Vertiefende Analyse)
+  pgnHash?: string;
   source: AnalysisSource;
   engineVersion: string;
   engineName: string;
@@ -143,6 +145,103 @@ export interface StoredAnalysis {
   userSummary: PlayerAnalysisSummary;
   opponentSummary: PlayerAnalysisSummary;
   phaseStatsUser: PhaseStats;
+}
+
+export interface CompactAnalysis {
+  gameId: string;
+  pgnHash: string;
+  profile: 'compact';
+  source: AnalysisSource;
+  confidence: 'compact_estimate' | 'derived_from_detailed';
+  engineVersion: string;
+  depth: number;
+  analyzedAt: number;
+  totalUserMoves: number;
+  sampledMoves: number;
+  accuracyEstimate: number;
+  acpl: number;
+  goodOrBetterRate: number;
+  okRate: number;
+  inaccuracyRate: number;
+  mistakeRate: number;
+  blunderRate: number;
+  /** Always false for compact-only evaluations; never claim "0 Brilliants" without full move scan! */
+  brilliantChecked: boolean;
+  brilliantCount?: number;
+  result: GameResult;
+  eco: string;
+  openingName: string;
+  moveCount: number;
+}
+
+export interface StorageBreakdown {
+  dbPath: string;
+  dbSizeBytes: number;
+  schemaVersion: number;
+  legacyMigratedFrom: string | null;
+  detailedWindowLimit: number;
+  totalGames: number;
+  standardGames: number;
+  variantGames: number;
+  detailedGames: number;
+  pinnedDetailedGames: number;
+  compactGames: number;
+  unanalyzedGames: number;
+  trainerCardsCount: number;
+}
+
+export interface AppBuildInfo {
+  appName: string;
+  appVersion: string;
+  buildDate: string;
+  gitCommit: string;
+  dbSchemaVersion: number;
+  dbPath: string;
+  stockfishVersion: string | null;
+  platform: string;
+  arch: string;
+}
+
+export interface EngineDiagnostics {
+  // Engine identity (from real UCI handshake)
+  installed: boolean;
+  installedVersion: string | null;
+  lastStartedVersion: string | null;
+  engineAuthor: string | null;
+  binaryPath: string | null;
+  binarySizeBytes: number | null;
+  buildVariant: string;
+  architecture: string;
+  // Configured vs. Actually applied vs. Measured
+  configuredProfile: ResourceProfile;
+  configuredCpuLimitPercent: number;
+  configuredThreads: number;
+  configuredHashMb: number;
+  configuredMultiPv: number;
+  appliedThreads: number;
+  appliedHashMb: number;
+  appliedMultiPv: number;
+  appliedPriority: 'BELOW_NORMAL' | 'NORMAL' | 'unbekannt';
+  cpuEnforcementMethod: string;
+  cpuEnforcementHonestNote: string;
+  isEngineProcessRunning: boolean;
+  activePid: number | null;
+  measuredEngineCpuPercent: number;
+  measuredEngineSingleCorePercent: number;
+  measuredSystemCpuPercent: number | null;
+  lastSearchMs: number;
+  lastDepth: number;
+  lastThrottlePauseMs: number;
+  // App & DB metadata
+  appName: string;
+  appVersion: string;
+  buildDate: string;
+  gitCommit: string;
+  dbSchemaVersion: number;
+  dbPath: string;
+  dbSizeBytes: number;
+  storage: StorageBreakdown;
+  generatedAt: string;
 }
 
 export interface PgnAnnotationMeta {
@@ -190,8 +289,13 @@ export interface StoredGame {
   hasChessComAnnotations: boolean;
   pgnMeta?: PgnAnnotationMeta;
   analyzed: boolean;
+  analysisTier?: AnalysisTier;
+  pinnedDetailed?: boolean;
+  pgnHash?: string;
+  brilliantChecked?: boolean;
   hasQuickAnalysis?: boolean;
   hasDeepAnalysis?: boolean;
+  hasCompactAnalysis?: boolean;
   analysisProfile?: AnalysisProfile;
   analysisSource?: AnalysisSource;
   analysisEngineVersion?: string;
@@ -354,7 +458,7 @@ export interface TrainingDiagnostics {
 export interface QueueEntry {
   gameId: string;
   profile: AnalysisProfile;
-  phase: 1 | 2 | 3; // 1 = newest 5 quick, 2 = remaining 500 quick, 3 = deep pass
+  phase: 1 | 2 | 3 | 4; // 1 = newest game, 2 = next 4 newest (top 5), 3 = remaining top 50 detailed, 4 = older compact
   priority: number;
   status: 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
   currentPly: number;
@@ -400,15 +504,18 @@ export interface BackgroundQueueStatus {
   running: boolean;
   paused: boolean;
   mode: 'watch_new' | 'backfill_then_watch' | 'idle';
-  activePhase: 0 | 1 | 2 | 3;
+  activePhase: 0 | 1 | 2 | 3 | 4;
   activeProfile: AnalysisProfile | null;
   importedCount: number;
   analyzedCount: number;
+  detailedDoneCount: number;
+  compactDoneCount: number;
   quickDoneCount: number;
   deepDoneCount: number;
   pendingCount: number;
   pendingQuickCount: number;
   pendingDeepCount: number;
+  pendingCompactCount: number;
   errorCount: number;
   currentGameId: string | null;
   currentOpponent: string | null;

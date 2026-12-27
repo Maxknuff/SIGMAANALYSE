@@ -24,7 +24,7 @@ import type {
 import { normalizeManualPgnGame, splitMultiPgn } from '@/lib/chess/pgnParser';
 import { uciMoveToSan } from '@/lib/engine/uciParser';
 import { buildTrainerDataFromGames } from '@/lib/openings/trainerBuilder';
-import { LocalDatabase } from './database';
+import { LocalDatabase, resolveCentralDbPath } from './database';
 import { StockfishManager } from './stockfishManager';
 import { BackgroundQueueManager } from './backgroundWorker';
 import { importChessComArchiveGames, syncProfile } from './chesscomClient';
@@ -60,11 +60,13 @@ function updateTrayMenu(status?: BackgroundQueueStatus): void {
   const st = status ?? queueManager?.getStatus();
   const phaseLabel =
     st?.activePhase === 1
-      ? 'Phase 1 (Top 5)'
+      ? 'P1 (Neueste)'
       : st?.activePhase === 2
-      ? 'Phase 2 (Schnell)'
+      ? 'P2 (Top 5)'
       : st?.activePhase === 3
-      ? 'Phase 3 (Tief)'
+      ? 'P3 (Top 50 Detail)'
+      : st?.activePhase === 4
+      ? 'P4 (Kompakt)'
       : '';
   const statusLabel = st
     ? st.currentGameId
@@ -73,7 +75,7 @@ function updateTrayMenu(status?: BackgroundQueueStatus): void {
       ? `Pausiert · ${st.pendingCount} offen`
       : st.pendingCount > 0
       ? `Warteschlange: ${st.pendingCount} offen`
-      : `Bereit · ${st.quickDoneCount} schnell / ${st.deepDoneCount} tief`
+      : `Bereit · ${st.detailedDoneCount} Detail / ${st.compactDoneCount} Kompakt`
     : 'Bereit';
 
   tray.setToolTip(`SIGMA-ANALYSE — ${statusLabel}`);
@@ -314,6 +316,31 @@ function registerIpcHandlers(): void {
     stockfishDir: stockfishManager.baseDir,
   }));
 
+  ipcMain.handle('system:buildInfo', () => queueManager.getAppBuildInfo());
+
+  ipcMain.handle('system:storageBreakdown', () =>
+    db.getStorageBreakdown(db.getSettings().username)
+  );
+
+  ipcMain.handle('stockfish:diagnostics', () => queueManager.getEngineDiagnostics());
+
+  ipcMain.handle('stockfish:exportDiagnostics', async () => {
+    const diag = queueManager.getEngineDiagnostics();
+    const res = await dialog.showSaveDialog({
+      title: 'Technischen Diagnosebericht exportieren',
+      defaultPath: `sigma-analyse-diagnose-v${diag.appVersion}-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: 'JSON-Diagnosebericht', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      // Strictly technical metadata — zero passwords, tokens or private account credentials!
+      fs.writeFileSync(res.filePath, JSON.stringify(diag, null, 2), 'utf8');
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Export fehlgeschlagen.' };
+    }
+  });
+
   ipcMain.handle('system:openPath', async (_e, targetPath: string) => {
     if (targetPath && fs.existsSync(targetPath)) {
       await shell.openPath(targetPath);
@@ -509,6 +536,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle('db:getAnalysisByGameId', (_e, gameId: string, profile?: AnalysisProfile) =>
     db.getAnalysisByGameId(gameId, profile)
   );
+  ipcMain.handle('db:getCompactAnalysisByGameId', (_e, gameId: string) =>
+    db.getCompactAnalysisByGameId(gameId)
+  );
+  ipcMain.handle('db:setGamePinnedDetailed', (_e, gameId: string, pinned: boolean) => {
+    db.setGamePinnedDetailed(gameId, Boolean(pinned));
+    broadcast('event:dataChanged', 'games');
+  });
   ipcMain.handle('db:clearAll', (_e, onlyCurrentUser = true) => {
     queueManager.resetQueue();
     db.clearUserData(onlyCurrentUser ? db.getSettings().username : undefined);
@@ -616,8 +650,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('backup:db', async () => {
     const res = await dialog.showSaveDialog({
       title: 'SQLite-Datenbank sichern',
-      defaultPath: `sigma-analyse-backup-${new Date().toISOString().slice(0, 10)}.sqlite`,
-      filters: [{ name: 'SQLite-Datenbank', extensions: ['sqlite', 'db'] }],
+      defaultPath: `sigma-analysis-backup-${new Date().toISOString().slice(0, 10)}.db`,
+      filters: [{ name: 'SQLite-Datenbank', extensions: ['db', 'sqlite'] }],
     });
     if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
     try {
@@ -703,7 +737,8 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     const userData = app.getPath('userData');
-    db = new LocalDatabase(path.join(userData, 'sigma-analyse.sqlite'));
+    const resolved = resolveCentralDbPath(userData);
+    db = new LocalDatabase(resolved.dbPath, resolved.migratedFrom);
     stockfishManager = new StockfishManager(path.join(userData, 'stockfish'), (status) => {
       broadcast('event:stockfishStatus', status);
     });

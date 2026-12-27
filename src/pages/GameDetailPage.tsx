@@ -23,6 +23,7 @@ import { EvalChart } from '@/components/charts/EvalChart';
 import { parsePgnMoves } from '@/lib/chess/pgnParser';
 import { formatScore } from '@/lib/chess/evalMath';
 import type {
+  CompactAnalysis,
   EngineIntensity,
   EnginePvLine,
   EngineScore,
@@ -38,6 +39,7 @@ export const GameDetailPage: React.FC = () => {
 
   const [game, setGame] = useState<StoredGame | null>(null);
   const [analysis, setAnalysis] = useState<StoredAnalysis | null>(null);
+  const [compactAnalysis, setCompactAnalysis] = useState<CompactAnalysis | null>(null);
   const [loading, setLoading] = useState(true);
   const [orientation, setOrientation] = useState<PlayerColor>('white');
   const [currentPly, setCurrentPly] = useState(0);
@@ -60,9 +62,11 @@ export const GameDetailPage: React.FC = () => {
       const memA = analysesByGameId.get(gameId);
       const g = memG ?? (await window.sigmaApi?.getGameById(gameId)) ?? null;
       const a = memA ?? (await window.sigmaApi?.getAnalysisByGameId(gameId)) ?? null;
+      const c = !a ? (await window.sigmaApi?.getCompactAnalysisByGameId(gameId)) ?? null : null;
       if (!active) return;
       setGame(g);
       setAnalysis(a);
+      setCompactAnalysis(c);
       if (g) setOrientation(g.userColor);
       setLoading(false);
     };
@@ -256,7 +260,11 @@ export const GameDetailPage: React.FC = () => {
                   : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
               }`}
             >
-              {analysis.profile === 'deep' ? 'Vertiefende Analyse' : 'Schnell-Analyse'} ({analysis.engineVersion} · T{analysis.depth})
+              {analysis.profile === 'deep' ? 'Vertiefende Detailanalyse' : 'Detailanalyse'} ({analysis.engineVersion} · T{analysis.depth})
+            </span>
+          ) : compactAnalysis ? (
+            <span className="rounded-full bg-amber-500/14 px-3 py-1 font-semibold text-amber-700 dark:text-amber-300">
+              Kompakte Auswertung ({compactAnalysis.engineVersion} · T{compactAnalysis.depth})
             </span>
           ) : game.hasChessComAnnotations ? (
             <span className="rounded-full bg-violet-500/14 px-3 py-1 font-semibold text-violet-700 dark:text-violet-300">
@@ -481,14 +489,111 @@ export const GameDetailPage: React.FC = () => {
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 max-h-[380px]">
-              {/* END-OF-GAME SUMMARY WITH ALL 8 CATEGORIES */}
+              {/* END-OF-GAME SUMMARY WITH ALL 8 CATEGORIES + BRILLIANT HIGHLIGHT */}
               {rightTab === 'summary' && (
-                !analysis ? (
+                !analysis && compactAnalysis ? (
+                  <div className="space-y-4 text-xs">
+                    <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-amber-900 dark:text-amber-100 space-y-1">
+                      <div className="font-semibold">
+                        {compactAnalysis.confidence === 'derived_from_detailed'
+                          ? 'Archivierte Zusammenfassung (ehemalige Detailanalyse)'
+                          : 'Kompakte Schnellbewertung (Schätzung)'}
+                      </div>
+                      <p className="text-[11px] opacity-90">
+                        {compactAnalysis.confidence === 'derived_from_detailed'
+                          ? 'Diese Partie liegt außerhalb der letzten 50 Detailanalysen. Ihre echten Prozentwerte bleiben dauerhaft gespeichert.'
+                          : `Berechnet aus ${compactAnalysis.sampledMoves} von ${compactAnalysis.totalUserMoves} eigenen Zügen mit ${compactAnalysis.engineVersion} (Tiefe ${compactAnalysis.depth}).`}
+                      </p>
+                      {!compactAnalysis.brilliantChecked ? (
+                        <p className="font-semibold text-[11px]">
+                          Keine detaillierte Brilliant-Prüfung durchgeführt.
+                        </p>
+                      ) : typeof compactAnalysis.brilliantCount === 'number' && compactAnalysis.brilliantCount > 0 ? (
+                        <p className="font-bold text-cyan-700 dark:text-cyan-300">
+                          Brilliant: {compactAnalysis.brilliantCount} (Einzelzüge bei Detailanalyse einsehbar)
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                      <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Spielqualität (Schätzung)</div>
+                        <div className="text-2xl font-bold text-sky-600">{compactAnalysis.accuracyEstimate.toFixed(1)} %</div>
+                      </div>
+                      <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Ø Verlust (ACPL)</div>
+                        <div className="text-2xl font-bold">{compactAnalysis.acpl} cp</div>
+                      </div>
+                      <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
+                        <div className="text-[11px] text-[var(--text-secondary)]">Gute Züge oder besser</div>
+                        <div className="text-2xl font-bold text-emerald-600">{compactAnalysis.goodOrBetterRate.toFixed(1)} %</div>
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-[var(--border-subtle)] rounded-2xl border border-[var(--border-subtle)] overflow-hidden">
+                      {[
+                        { label: 'Gut oder besser', val: compactAnalysis.goodOrBetterRate, color: '#10b981' },
+                        { label: 'Okay', val: compactAnalysis.okRate, color: '#64748b' },
+                        { label: 'Ungenauigkeiten', val: compactAnalysis.inaccuracyRate, color: '#f59e0b' },
+                        { label: 'Fehler', val: compactAnalysis.mistakeRate, color: '#f97316' },
+                        { label: 'Blunder', val: compactAnalysis.blunderRate, color: '#ef4444' },
+                      ].map((row) => (
+                        <div key={row.label} className="flex items-center justify-between gap-3 px-3.5 py-2">
+                          <span className="min-w-[125px] font-semibold">{row.label}</span>
+                          <div className="flex-1 h-2 overflow-hidden rounded-full bg-slate-200/70 dark:bg-slate-800">
+                            <div className="h-full rounded-full" style={{ width: `${row.val}%`, backgroundColor: row.color }} />
+                          </div>
+                          <span className="w-12 text-right font-mono font-bold">{row.val.toFixed(1)} %</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {game.isStandardVariant && (
+                      <button
+                        type="button"
+                        onClick={() => void prioritizeGame(game.id, true, 'standard', 'quick')}
+                        className="w-full rounded-2xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                      >
+                        Vollständige Detailanalyse anfordern (Ausnahme)
+                      </button>
+                    )}
+                  </div>
+                ) : !analysis ? (
                   <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
                     Starte oben die lokale Stockfish-Analyse, um die vollständige Zugklassifizierung (inkl. Brilliant) zu sehen.
                   </p>
                 ) : (
                   <div className="space-y-4 text-xs">
+                    {/* Prominent Brilliant Highlight Card when present */}
+                    {analysis.moves.some((m) => m.classification === 'brilliant' && (summaryScope === 'both' || (summaryScope === 'user' ? m.isUserMove : !m.isUserMove))) && (
+                      <div className="rounded-2xl border border-cyan-500/40 bg-cyan-500/12 p-3.5 space-y-2">
+                        <div className="flex items-center gap-2 font-bold text-cyan-800 dark:text-cyan-200">
+                          <Sparkles className="h-4 w-4" />
+                          Brilliant: {analysis.moves.filter((m) => m.classification === 'brilliant' && (summaryScope === 'both' || (summaryScope === 'user' ? m.isUserMove : !m.isUserMove))).length}
+                        </div>
+                        {analysis.moves
+                          .filter((m) => m.classification === 'brilliant' && (summaryScope === 'both' || (summaryScope === 'user' ? m.isUserMove : !m.isUserMove)))
+                          .map((bm) => (
+                            <button
+                              key={bm.ply}
+                              type="button"
+                              onClick={() => jumpToPly(bm.ply)}
+                              className="w-full rounded-xl bg-white/70 px-3 py-2 text-left text-[11px] hover:bg-white dark:bg-slate-900/60"
+                            >
+                              <div className="flex justify-between font-bold text-cyan-900 dark:text-cyan-100">
+                                <span>
+                                  {bm.moveNumber}.{bm.color === 'black' ? '.. ' : ' '}
+                                  {bm.san} — Brilliant
+                                </span>
+                                <span className="font-mono">{formatScore(bm.evalAfter)}</span>
+                              </div>
+                              {bm.brilliantReason && (
+                                <p className="mt-0.5 text-[var(--text-secondary)]">{bm.brilliantReason}</p>
+                              )}
+                            </button>
+                          ))}
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex gap-1 rounded-full bg-slate-900/6 p-1 dark:bg-white/10">
                         {[

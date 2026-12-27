@@ -111,19 +111,26 @@ export function detectMaterialSacrifice(
         .filter((m) => m.to === to && m.captured);
 
       if (oppCapturesOnTo.length > 0) {
-        const cheapestAttacker = Math.min(...oppCapturesOnTo.map((m) => PIECE_VALUES[m.piece]));
+        const cheapestMove = oppCapturesOnTo.reduce((best, cur) =>
+          PIECE_VALUES[cur.piece] < PIECE_VALUES[best.piece] ? cur : best
+        );
+        const cheapestAttacker = PIECE_VALUES[cheapestMove.piece];
         const netLossOnExchange = movedValue - capturedValue;
 
         // Check if mover defends the destination square after move
         const isDefended = after.isAttacked(to, moverSide);
 
-        // Pawn/lower-piece takes higher piece, OR undefended piece sacrifice (e.g. Greek Gift Bxh7+ / Qxg7 / Nxd5)
+        // Pawn/lower-piece/king takes higher piece, OR undefended piece sacrifice (e.g. Greek Gift Bxh7+ / Qxg7 / Nxd5)
         if (cheapestAttacker < movedValue && netLossOnExchange >= 180) {
           const pieceName = germanPieceName(applied.promotion ?? movingPiece.type);
+          const attackerName =
+            cheapestMove.piece === 'k'
+              ? 'den König'
+              : `geringeren Materialwert (${germanPieceName(cheapestMove.piece).replace(/n$/, '')})`;
           return {
             isSacrifice: true,
-            reason: `${pieceName}-Opfer auf ${to} (angreifbar durch geringeren Materialwert bei starker Engine-Bewertung)`,
-            sacrificedValue: movedValue - cheapestAttacker,
+            reason: `${pieceName}-Opfer auf ${to}: schlagbar durch ${attackerName}, bleibt laut Stockfish objektiv stark.`,
+            sacrificedValue: Math.max(0, movedValue - Math.max(capturedValue, cheapestAttacker)),
           };
         }
 
@@ -131,7 +138,7 @@ export function detectMaterialSacrifice(
           const pieceName = germanPieceName(applied.promotion ?? movingPiece.type);
           return {
             isSacrifice: true,
-            reason: `${pieceName}-Opfer auf ${to} (ungedeckt angeboten, taktisch durch Stockfish gerechtfertigt)`,
+            reason: `${pieceName}-Opfer auf ${to}: ungedeckt angeboten, laut Stockfish taktisch gerechtfertigt.`,
             sacrificedValue: netLossOnExchange,
           };
         }
@@ -140,6 +147,7 @@ export function detectMaterialSacrifice(
 
     // Case B: Quiet/intermediate sacrifice leaving another valuable piece (>= 300) newly hanging
     const oppMoves = after.moves({ verbose: true });
+    let beforeCheck: Chess | null = null;
     for (const m of oppMoves) {
       if (!m.captured || m.to === to) continue;
       const victimVal = PIECE_VALUES[m.captured];
@@ -147,14 +155,14 @@ export function detectMaterialSacrifice(
       const attackerVal = PIECE_VALUES[m.piece];
       const victimDefended = after.isAttacked(m.to, moverSide);
       // Was this victim already hanging BEFORE the move? If so, not a newly offered sacrifice.
-      const beforeCheck = new Chess(fenBefore);
+      if (!beforeCheck) beforeCheck = new Chess(fenBefore);
       const oppCouldTakeBefore = beforeCheck.isAttacked(m.to, oppSide);
       if (!oppCouldTakeBefore && (!victimDefended || attackerVal < victimVal - 100)) {
         const netOffer = victimDefended ? victimVal - attackerVal : victimVal;
         if (netOffer >= 250) {
           return {
             isSacrifice: true,
-            reason: `Opfert ${germanPieceName(m.captured)} auf ${m.to} zugunsten eines taktisch stärkeren Gegenschlags`,
+            reason: `Opfert ${germanPieceName(m.captured)} auf ${m.to} zugunsten eines taktisch stärkeren Gegenschlags.`,
             sacrificedValue: netOffer,
           };
         }

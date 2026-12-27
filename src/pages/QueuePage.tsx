@@ -46,11 +46,13 @@ export const QueuePage: React.FC = () => {
 
   const phaseText =
     st?.activePhase === 1
-      ? 'Phase 1: Neueste 5 Partien (Schnell)'
+      ? 'Priorität 1: Allerneueste Partie (Detailanalyse)'
       : st?.activePhase === 2
-      ? 'Phase 2: Restliche 500 Partien (Schnell)'
+      ? 'Priorität 2: Top 5 neueste Partien (Detailanalyse)'
       : st?.activePhase === 3
-      ? 'Phase 3: Vertiefende Analyse (Niedrige Priorität)'
+      ? 'Priorität 3: Letzte 50 Partien (Detailanalyse)'
+      : st?.activePhase === 4
+      ? 'Priorität 4: Ältere Partien (Kompakte Schnellbewertung)'
       : 'Bereit';
 
   return (
@@ -59,7 +61,7 @@ export const QueuePage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Analysewarteschlange</h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            3-Phasen-Hintergrundanalyse (Letzte 5 schnell → bis 500 schnell → vertiefend) · CPU-begrenzt & duplikatfrei in SQLite.
+            Rollierendes 50/450-System: P1 Neueste → P2 Top 5 → P3 Letzte 50 (Detail) → P4 Ältere (Kompakt) · CPU-begrenzt in <code>sigma-analysis.db</code>.
           </p>
         </div>
         <div className="flex flex-wrap gap-2 text-xs">
@@ -96,18 +98,18 @@ export const QueuePage: React.FC = () => {
           <div className="mt-1 text-2xl font-bold">{st?.importedCount ?? 0}</div>
         </div>
         <div className="glass-panel rounded-3xl p-4">
-          <div className="text-[11px] text-[var(--text-secondary)]">Schnell-Analysen</div>
-          <div className="mt-1 text-2xl font-bold text-sky-600">{st?.quickDoneCount ?? 0}</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Detailanalysen (Top 50)</div>
+          <div className="mt-1 text-2xl font-bold text-sky-600">{st?.detailedDoneCount ?? 0}</div>
         </div>
         <div className="glass-panel rounded-3xl p-4">
-          <div className="text-[11px] text-[var(--text-secondary)]">Vertiefende Analysen</div>
-          <div className="mt-1 text-2xl font-bold text-emerald-600">{st?.deepDoneCount ?? 0}</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Kompakt-Auswertungen</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-600">{st?.compactDoneCount ?? 0}</div>
         </div>
         <div className="glass-panel rounded-3xl p-4">
           <div className="text-[11px] text-[var(--text-secondary)]">Noch offen</div>
           <div className="mt-1 text-2xl font-bold text-amber-600">{st?.pendingCount ?? 0}</div>
           <div className="text-[10px] text-[var(--text-secondary)]">
-            {st ? `${st.pendingQuickCount} schnell · ${st.pendingDeepCount} tief` : ''}
+            {st ? `${st.pendingQuickCount + st.pendingDeepCount} detail · ${st.pendingCompactCount} kompakt` : ''}
           </div>
         </div>
         <div className="glass-panel rounded-3xl p-4">
@@ -243,12 +245,14 @@ export const QueuePage: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        item.profile === 'deep'
+                        item.profile === 'compact'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : item.profile === 'deep'
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                       }`}
                     >
-                      {item.profile === 'deep' ? 'Tief' : 'Schnell'} · P{item.phase}
+                      {item.profile === 'compact' ? 'Kompakt' : item.profile === 'deep' ? 'Tief' : 'Detail'} · P{item.phase}
                     </span>
                     <Link to={`/games/${encodeURIComponent(item.gameId)}`} className="font-semibold hover:text-[var(--accent)]">
                       vs. {item.opponentName ?? item.gameId}
