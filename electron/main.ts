@@ -12,7 +12,15 @@ import {
   shell,
   Tray,
 } from 'electron';
-import type { AppSettings, BackgroundQueueStatus, EngineIntensity, TrainerCard } from '@/types/chess';
+import type {
+  AnalysisProfile,
+  AppSettings,
+  BackgroundQueueStatus,
+  EngineIntensity,
+  PlayerColor,
+  TrainerCard,
+  TrainingDiagnostics,
+} from '@/types/chess';
 import { normalizeManualPgnGame, splitMultiPgn } from '@/lib/chess/pgnParser';
 import { uciMoveToSan } from '@/lib/engine/uciParser';
 import { buildTrainerDataFromGames } from '@/lib/openings/trainerBuilder';
@@ -30,6 +38,7 @@ let db: LocalDatabase;
 let stockfishManager: StockfishManager;
 let queueManager: BackgroundQueueManager;
 let activeImportAbort: AbortController | null = null;
+let trainerRebuildInFlight = false;
 
 function resolveIconPath(): string {
   const candidates = [
@@ -49,14 +58,22 @@ function broadcast(channel: string, payload?: unknown): void {
 function updateTrayMenu(status?: BackgroundQueueStatus): void {
   if (!tray) return;
   const st = status ?? queueManager?.getStatus();
+  const phaseLabel =
+    st?.activePhase === 1
+      ? 'Phase 1 (Top 5)'
+      : st?.activePhase === 2
+      ? 'Phase 2 (Schnell)'
+      : st?.activePhase === 3
+      ? 'Phase 3 (Tief)'
+      : '';
   const statusLabel = st
     ? st.currentGameId
-      ? `Analysiert: vs. ${st.currentOpponent ?? '…'} (${st.currentPly}/${st.totalPlies})`
+      ? `${phaseLabel}: vs. ${st.currentOpponent ?? '…'} (${st.currentPly}/${st.totalPlies})`
       : st.paused
       ? `Pausiert · ${st.pendingCount} offen`
       : st.pendingCount > 0
       ? `Warteschlange: ${st.pendingCount} offen`
-      : `Bereit · ${st.analyzedCount} analysiert`
+      : `Bereit · ${st.quickDoneCount} schnell / ${st.deepDoneCount} tief`
     : 'Bereit';
 
   tray.setToolTip(`SIGMA-ANALYSE — ${statusLabel}`);
@@ -163,38 +180,122 @@ function createWindow(): void {
   }
 }
 
-function rebuildAndStoreTrainer(): {
-  cards: TrainerCard[];
-  diagnostics: ReturnType<typeof buildTrainerDataFromGames>['diagnostics'];
-} {
-  const settings = db.getSettings();
-  if (!settings.username) {
+/**
+ * Compute lightweight cached training diagnostics in SQLite WITHOUT re-parsing 500 PGNs!
+ * Only does a full rebuild when the user explicitly requests "Aus allen Partien neu aufbauen"
+ * or after an explicit import.
+ */
+function getFastTrainingDiagnostics(): TrainingDiagnostics {
+  const u = db.getSettings().username;
+  if (!u) {
     return {
-      cards: [],
-      diagnostics: {
-        importedGames: 0,
-        eligibleGames: 0,
-        analyzedGames: 0,
-        processedGames: 0,
-        openingCards: 0,
-        mistakeCards: 0,
-        endgameCards: 0,
-        totalCards: 0,
-        excludedReasons: [],
-      },
+      importedGames: 0,
+      eligibleGames: 0,
+      analyzedGames: 0,
+      processedGames: 0,
+      openingCards: 0,
+      mistakeCards: 0,
+      endgameCards: 0,
+      totalCards: 0,
+      excludedReasons: [],
     };
   }
-  const games = db.getGames(settings.username);
-  const analyses = db.getAnalyses();
-  const analysisMap = new Map(analyses.map((a) => [a.gameId, a]));
-  const existing = db.getTrainerCards(settings.username);
 
-  const built = buildTrainerDataFromGames(games, analysisMap, existing, {
-    maxOpeningPly: 16,
-    maxCards: 5000,
-  });
-  db.replaceTrainerCards(settings.username, built.cards);
-  return built;
+  const cached = db.getTrainingDiagnosticsCached(u);
+  const tStats = db.getTrainerStats(u);
+  const gCounts = db.getGameCounts(u);
+
+  if (cached) {
+    return {
+      ...cached,
+      importedGames: gCounts.imported,
+      eligibleGames: gCounts.standard,
+      analyzedGames: gCounts.analyzed,
+      openingCards: tStats.openings,
+      mistakeCards: tStats.mistakes,
+      endgameCards: tStats.endgames,
+      totalCards: tStats.total,
+    };
+  }
+
+  // Synthesize instant SQL-only diagnostics (zero PGN parsing!) while preserving ALL 2,340+ existing cards!
+  const games = db.getGames(u);
+  const excludedMap = new Map<string, { count: number; sampleGameIds: string[] }>();
+  let eligible = 0;
+  for (const g of games) {
+    if (!g.isStandardVariant) {
+      const reason = `Nicht unterstützte Variante (${g.rules || 'Sondervariante'})`;
+      const b = excludedMap.get(reason) ?? { count: 0, sampleGameIds: [] };
+      b.count++;
+      if (b.sampleGameIds.length < 5) b.sampleGameIds.push(g.id);
+      excludedMap.set(reason, b);
+    } else if (!g.pgn || g.plyCount === 0) {
+      const reason = 'Keine gültigen Züge vorhanden';
+      const b = excludedMap.get(reason) ?? { count: 0, sampleGameIds: [] };
+      b.count++;
+      if (b.sampleGameIds.length < 5) b.sampleGameIds.push(g.id);
+      excludedMap.set(reason, b);
+    } else {
+      eligible++;
+    }
+  }
+
+  const instant: TrainingDiagnostics = {
+    importedGames: gCounts.imported,
+    eligibleGames: eligible,
+    analyzedGames: gCounts.analyzed,
+    processedGames: eligible,
+    openingCards: tStats.openings,
+    mistakeCards: tStats.mistakes,
+    endgameCards: tStats.endgames,
+    totalCards: tStats.total,
+    computedAt: Date.now(),
+    excludedReasons: Array.from(excludedMap.entries()).map(([reason, data]) => ({
+      reason,
+      count: data.count,
+      sampleGameIds: data.sampleGameIds,
+    })),
+  };
+  db.saveTrainingDiagnostics(u, instant);
+  return instant;
+}
+
+async function rebuildAndStoreTrainerAsync(): Promise<{
+  stats: ReturnType<LocalDatabase['getTrainerStats']>;
+  diagnostics: TrainingDiagnostics;
+}> {
+  const settings = db.getSettings();
+  if (!settings.username || trainerRebuildInFlight) {
+    return {
+      stats: settings.username
+        ? db.getTrainerStats(settings.username)
+        : { total: 0, due: 0, mistakes: 0, openings: 0, endgames: 0, totalAttempts: 0, totalSuccesses: 0, hitRate: 0 },
+      diagnostics: getFastTrainingDiagnostics(),
+    };
+  }
+
+  trainerRebuildInFlight = true;
+  try {
+    // Yield to event loop before parsing so IPC/UI stays responsive
+    await new Promise((r) => setImmediate(r));
+    const games = db.getGames(settings.username);
+    const analyses = db.getAnalyses();
+    const analysisMap = new Map(analyses.map((a) => [a.gameId, a]));
+    const existing = db.getTrainerCards(settings.username);
+
+    const built = buildTrainerDataFromGames(games, analysisMap, existing, {
+      maxOpeningPly: 16,
+      maxCards: 5000,
+    });
+    db.replaceTrainerCards(settings.username, built.cards);
+    db.saveTrainingDiagnostics(settings.username, built.diagnostics);
+    return {
+      stats: db.getTrainerStats(settings.username),
+      diagnostics: built.diagnostics,
+    };
+  } finally {
+    trainerRebuildInFlight = false;
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -237,7 +338,8 @@ function registerIpcHandlers(): void {
       prev.engineThreads !== saved.engineThreads ||
       prev.engineHashMb !== saved.engineHashMb ||
       prev.multiPv !== saved.multiPv ||
-      prev.resourceProfile !== saved.resourceProfile
+      prev.resourceProfile !== saved.resourceProfile ||
+      prev.cpuLimitPercent !== saved.cpuLimitPercent
     ) {
       await queueManager.reconfigureEngine();
     }
@@ -257,14 +359,23 @@ function registerIpcHandlers(): void {
 
   // Stockfish
   ipcMain.handle('stockfish:status', () => stockfishManager.getStatus());
-  ipcMain.handle('stockfish:ensure', (_e, force?: boolean) => stockfishManager.ensureInstalled(Boolean(force)));
-  ipcMain.handle('stockfish:evalLive', async (_e, fen: string, opts?: { depth?: number; moveTimeMs?: number; multiPv?: number }) => {
-    const res = await queueManager.evaluateLive(fen, opts);
-    return {
-      ...res,
-      bestMoveSan: res.bestMoveUci ? uciMoveToSan(fen, res.bestMoveUci) : null,
-    };
-  });
+  ipcMain.handle('stockfish:ensure', (_e, force?: boolean) =>
+    stockfishManager.ensureInstalled(Boolean(force))
+  );
+  ipcMain.handle(
+    'stockfish:evalLive',
+    async (
+      _e,
+      fen: string,
+      opts?: { depth?: number; moveTimeMs?: number; multiPv?: number; chess960?: boolean }
+    ) => {
+      const res = await queueManager.evaluateLive(fen, opts);
+      return {
+        ...res,
+        bestMoveSan: res.bestMoveUci ? uciMoveToSan(fen, res.bestMoveUci) : null,
+      };
+    }
+  );
   ipcMain.handle('stockfish:stopLive', () => queueManager.stopLiveEval());
 
   // Chess.com
@@ -295,10 +406,10 @@ function registerIpcHandlers(): void {
     }
 
     db.setKv('last_chesscom_sync_at', Date.now());
+    // Phase 1 (newest 5 quick) -> Phase 2 (remaining up to 500 quick)
     queueManager.enqueuePendingBackfill(limit);
     queueManager.startAutoWatchTimer();
-    rebuildAndStoreTrainer();
-    broadcast('event:dataChanged');
+    broadcast('event:dataChanged', 'games');
     return record;
   });
 
@@ -306,7 +417,7 @@ function registerIpcHandlers(): void {
     const settings = db.getSettings();
     if (!settings.username) return null;
     const rec = await syncProfile(db, settings.username);
-    broadcast('event:dataChanged');
+    broadcast('event:dataChanged', 'profile');
     return rec;
   });
 
@@ -335,13 +446,12 @@ function registerIpcHandlers(): void {
           onProgress: (p) => broadcast('event:importProgress', p),
         });
         db.setKv('last_chesscom_sync_at', Date.now());
-        if (res.insertedIds.length > 0 && settings.autoMode !== 'watch_new') {
-          queueManager.enqueuePendingBackfill(settings.backfillLimit);
-        } else if (res.insertedIds.length > 0 && opts.mode === 'update') {
-          queueManager.enqueuePendingBackfill(res.insertedIds.length);
+        if (res.insertedIds.length > 0) {
+          queueManager.enqueuePendingBackfill(
+            opts.mode === 'update' ? Math.max(5, res.insertedIds.length) : settings.backfillLimit
+          );
         }
-        rebuildAndStoreTrainer();
-        broadcast('event:dataChanged');
+        broadcast('event:dataChanged', 'games');
         return {
           imported: res.imported,
           skipped: res.skipped,
@@ -377,8 +487,7 @@ function registerIpcHandlers(): void {
     }
 
     const { inserted, skipped } = db.upsertGames(valid);
-    rebuildAndStoreTrainer();
-    broadcast('event:dataChanged');
+    broadcast('event:dataChanged', 'games');
     return { inserted, skipped, annotated, invalid: errors.length, errors: errors.slice(0, 5) };
   });
 
@@ -394,58 +503,111 @@ function registerIpcHandlers(): void {
   ipcMain.handle('db:getGameById', (_e, id: string) => db.getGameById(id));
   ipcMain.handle('db:deleteGame', (_e, id: string) => {
     db.deleteGame(id);
-    broadcast('event:dataChanged');
+    broadcast('event:dataChanged', 'games');
   });
   ipcMain.handle('db:getAnalyses', () => db.getAnalyses());
-  ipcMain.handle('db:getAnalysisByGameId', (_e, gameId: string) => db.getAnalysisByGameId(gameId));
+  ipcMain.handle('db:getAnalysisByGameId', (_e, gameId: string, profile?: AnalysisProfile) =>
+    db.getAnalysisByGameId(gameId, profile)
+  );
   ipcMain.handle('db:clearAll', (_e, onlyCurrentUser = true) => {
     queueManager.resetQueue();
     db.clearUserData(onlyCurrentUser ? db.getSettings().username : undefined);
     if (!onlyCurrentUser) db.resetSettings();
-    broadcast('event:dataChanged');
+    broadcast('event:dataChanged', 'clear');
   });
 
-  // Queue
+  // Cached Openings & Instant Details
+  ipcMain.handle('openings:stats', (_e, colorFilter?: PlayerColor | 'both') => {
+    const u = db.getSettings().username;
+    return u ? db.getOpeningStatsCached(u, colorFilter ?? 'both') : [];
+  });
+  ipcMain.handle(
+    'openings:detail',
+    (_e, eco: string, openingName: string, colorFilter?: PlayerColor | 'both') => {
+      const u = db.getSettings().username;
+      if (!u) {
+        return {
+          eco,
+          openingName,
+          gamesCount: 0,
+          wins: 0,
+          draws: 0,
+          losses: 0,
+          scoreRate: 0,
+          avgUserRating: null,
+          analyzedGames: 0,
+          openingMistakes: 0,
+          openingBlunders: 0,
+          topSequences: [],
+          goodGames: [],
+          recentGames: [],
+        };
+      }
+      return db.getOpeningDetail(u, eco, openingName, colorFilter ?? 'both');
+    }
+  );
+
+  // Queue (paginated, 3-phase)
   ipcMain.handle('queue:status', () => queueManager.getStatus());
-  ipcMain.handle('queue:entries', () => db.getQueueEntries(400));
+  ipcMain.handle('queue:entries', (_e, opts?: { limit?: number; offset?: number }) =>
+    db.getQueueEntries(opts?.limit ?? 40, opts?.offset ?? 0)
+  );
   ipcMain.handle('queue:start', () => queueManager.start());
   ipcMain.handle('queue:pause', () => queueManager.pause());
   ipcMain.handle('queue:resume', () => queueManager.resume());
   ipcMain.handle('queue:cancelCurrent', () => queueManager.cancelCurrent());
-  ipcMain.handle('queue:enqueueBackfill', (_e, limit?: number) => queueManager.enqueuePendingBackfill(limit));
+  ipcMain.handle('queue:enqueueBackfill', (_e, limit?: number) =>
+    queueManager.enqueuePendingBackfill(limit)
+  );
   ipcMain.handle('queue:enqueueAll', () => queueManager.enqueueAllUnanalyzed());
-  ipcMain.handle('queue:prioritize', (_e, gameId: string, force?: boolean, intensity?: EngineIntensity) =>
-    queueManager.prioritizeGame(gameId, Boolean(force), intensity)
+  ipcMain.handle('queue:enqueueDeepPass', (_e, limit?: number) =>
+    queueManager.enqueueDeepPass(limit)
+  );
+  ipcMain.handle(
+    'queue:prioritize',
+    (_e, gameId: string, force?: boolean, intensity?: EngineIntensity, profile?: AnalysisProfile) =>
+      queueManager.prioritizeGame(gameId, Boolean(force), intensity, profile)
   );
   ipcMain.handle('queue:reset', () => queueManager.resetQueue());
 
-  // Training
+  // Training (FAST SQL-indexed pagination — NEVER loads all 2,340+ cards at once!)
+  ipcMain.handle('trainer:stats', () => {
+    const u = db.getSettings().username;
+    return u
+      ? db.getTrainerStats(u)
+      : { total: 0, due: 0, mistakes: 0, openings: 0, endgames: 0, totalAttempts: 0, totalSuccesses: 0, hitRate: 0 };
+  });
+  ipcMain.handle(
+    'trainer:page',
+    (
+      _e,
+      opts: {
+        mode: 'all' | 'mistakes' | 'opening' | 'endgame';
+        difficulty: 'beginner' | 'intermediate' | 'advanced';
+        colorFilter: PlayerColor | 'both';
+        offset?: number;
+        limit?: number;
+      }
+    ) => {
+      const u = db.getSettings().username;
+      if (!u) {
+        return {
+          cards: [],
+          totalMatching: 0,
+          offset: 0,
+          limit: opts.limit ?? 20,
+          stats: { total: 0, due: 0, mistakes: 0, openings: 0, endgames: 0, totalAttempts: 0, totalSuccesses: 0, hitRate: 0 },
+        };
+      }
+      return db.getTrainerCardsPage(u, opts);
+    }
+  );
   ipcMain.handle('trainer:getCards', () => {
     const u = db.getSettings().username;
-    return u ? db.getTrainerCards(u) : [];
+    return u ? db.getTrainerCards(u, 30) : [];
   });
-  ipcMain.handle('trainer:rebuild', () => rebuildAndStoreTrainer());
-  ipcMain.handle('trainer:diagnostics', () => {
-    const u = db.getSettings().username;
-    if (!u) {
-      return {
-        importedGames: 0,
-        eligibleGames: 0,
-        analyzedGames: 0,
-        processedGames: 0,
-        openingCards: 0,
-        mistakeCards: 0,
-        endgameCards: 0,
-        totalCards: 0,
-        excludedReasons: [],
-      };
-    }
-    const games = db.getGames(u);
-    const analyses = db.getAnalyses();
-    const analysisMap = new Map(analyses.map((a) => [a.gameId, a]));
-    const existing = db.getTrainerCards(u);
-    return buildTrainerDataFromGames(games, analysisMap, existing, { maxOpeningPly: 16, maxCards: 5000 }).diagnostics;
-  });
+  ipcMain.handle('trainer:rebuild', () => rebuildAndStoreTrainerAsync());
+  ipcMain.handle('trainer:diagnostics', () => getFastTrainingDiagnostics());
   ipcMain.handle('trainer:saveCard', (_e, card: TrainerCard) => {
     db.saveTrainerCard(card);
   });
@@ -526,7 +688,6 @@ function registerIpcHandlers(): void {
   });
 }
 
-// Single-instance lock so tray background process is never duplicated
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -552,7 +713,7 @@ if (!gotLock) {
         updateTrayMenu(status);
       },
       onImportProgress: (p) => broadcast('event:importProgress', p),
-      onDataChanged: () => broadcast('event:dataChanged'),
+      onDataChanged: (reason) => broadcast('event:dataChanged', reason),
     });
 
     registerIpcHandlers();
@@ -562,16 +723,12 @@ if (!gotLock) {
     powerMonitor.on('suspend', () => queueManager.onSystemSuspend());
     powerMonitor.on('resume', () => queueManager.onSystemResume());
 
-    // Resume persisted background queue and periodic Chess.com sync cleanly after launch
     const settings = db.getSettings();
     if (settings.username) {
       queueManager.startAutoWatchTimer();
-      const qCounts = db.getQueueCounts();
-      if (qCounts.pending > 0) {
-        queueManager.start();
-      }
+      // Gently ensure top 5 newest games get Phase 1 priority without duplicating existing jobs
+      queueManager.enqueuePendingBackfill(settings.backfillLimit);
     }
-    // Check Stockfish in background silently on first launch if missing
     if (!stockfishManager.getStatus().installed) {
       void stockfishManager.ensureInstalled(false);
     }

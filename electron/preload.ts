@@ -28,21 +28,30 @@ const api: SigmaDesktopApi = {
   getGameById: (id) => ipcRenderer.invoke('db:getGameById', id),
   deleteGame: (id) => ipcRenderer.invoke('db:deleteGame', id),
   getAnalyses: () => ipcRenderer.invoke('db:getAnalyses'),
-  getAnalysisByGameId: (gameId) => ipcRenderer.invoke('db:getAnalysisByGameId', gameId),
+  getAnalysisByGameId: (gameId, profile) =>
+    ipcRenderer.invoke('db:getAnalysisByGameId', gameId, profile),
   clearAllData: (onlyCurrentUser) => ipcRenderer.invoke('db:clearAll', onlyCurrentUser),
 
+  getOpeningStatsCached: (colorFilter) =>
+    ipcRenderer.invoke('openings:stats', colorFilter),
+  getOpeningDetail: (eco, openingName, colorFilter) =>
+    ipcRenderer.invoke('openings:detail', eco, openingName, colorFilter),
+
   getQueueStatus: () => ipcRenderer.invoke('queue:status'),
-  getQueueEntries: () => ipcRenderer.invoke('queue:entries'),
+  getQueueEntries: (opts) => ipcRenderer.invoke('queue:entries', opts),
   startQueue: () => ipcRenderer.invoke('queue:start'),
   pauseQueue: () => ipcRenderer.invoke('queue:pause'),
   resumeQueue: () => ipcRenderer.invoke('queue:resume'),
   cancelCurrentAnalysis: () => ipcRenderer.invoke('queue:cancelCurrent'),
   enqueuePendingBackfill: (limit) => ipcRenderer.invoke('queue:enqueueBackfill', limit),
   enqueueAllUnanalyzed: () => ipcRenderer.invoke('queue:enqueueAll'),
-  prioritizeGame: (gameId, forceReanalyze, intensity) =>
-    ipcRenderer.invoke('queue:prioritize', gameId, forceReanalyze, intensity),
+  enqueueDeepPass: (limit) => ipcRenderer.invoke('queue:enqueueDeepPass', limit),
+  prioritizeGame: (gameId, forceReanalyze, intensity, profile) =>
+    ipcRenderer.invoke('queue:prioritize', gameId, forceReanalyze, intensity, profile),
   resetQueue: () => ipcRenderer.invoke('queue:reset'),
 
+  getTrainerStats: () => ipcRenderer.invoke('trainer:stats'),
+  getTrainerCardsPage: (opts) => ipcRenderer.invoke('trainer:page', opts),
   getTrainerCards: () => ipcRenderer.invoke('trainer:getCards'),
   rebuildTrainerCards: () => ipcRenderer.invoke('trainer:rebuild'),
   getTrainingDiagnostics: () => ipcRenderer.invoke('trainer:diagnostics'),
@@ -69,7 +78,7 @@ const api: SigmaDesktopApi = {
     return () => ipcRenderer.removeListener('event:stockfishStatus', handler);
   },
   onDataChanged: (cb) => {
-    const handler = () => cb();
+    const handler = (_evt: Electron.IpcRendererEvent, reason?: string) => cb(reason);
     ipcRenderer.on('event:dataChanged', handler);
     return () => ipcRenderer.removeListener('event:dataChanged', handler);
   },

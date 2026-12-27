@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type {
+  AnalysisProfile,
   AppSettings,
   BackgroundQueueStatus,
   EngineIntensity,
@@ -20,11 +21,14 @@ const FALLBACK_SETTINGS: AppSettings = {
   autoCheckIntervalMinutes: 15,
   minimizeToTray: true,
   launchAtStartup: false,
+  enableDeepPass: true,
   engineIntensity: 'standard',
   resourceProfile: 'balanced',
-  engineThreads: 4,
-  engineHashMb: 256,
-  engineDepth: 14,
+  cpuLimitPercent: 10,
+  engineThreads: 1,
+  engineHashMb: 128,
+  engineDepth: 15,
+  quickDepth: 10,
   engineMoveTimeMs: 0,
   multiPv: 3,
   boardTheme: 'slate',
@@ -81,8 +85,13 @@ interface DesktopContextValue {
   deleteGame: (gameId: string) => Promise<void>;
   clearAllData: (onlyCurrentUser?: boolean) => Promise<void>;
   refreshAllData: () => Promise<void>;
-  refreshQueueEntries: () => Promise<void>;
-  prioritizeGame: (gameId: string, force?: boolean, intensity?: EngineIntensity) => Promise<void>;
+  refreshQueueEntries: (limit?: number, offset?: number) => Promise<void>;
+  prioritizeGame: (
+    gameId: string,
+    force?: boolean,
+    intensity?: EngineIntensity,
+    profile?: AnalysisProfile
+  ) => Promise<void>;
   ensureStockfish: (force?: boolean) => Promise<void>;
   toasts: ToastMessage[];
   pushToast: (text: string, tone?: ToastMessage['tone']) => void;
@@ -124,10 +133,18 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const refreshQueueEntries = useCallback(async () => {
+  // Load ONLY a small page of queue entries by default (40 instead of 400!)
+  const refreshQueueEntries = useCallback(async (limit = 40, offset = 0) => {
     if (!window.sigmaApi) return;
-    const entries = await window.sigmaApi.getQueueEntries();
-    setQueueEntries(entries);
+    const entries = await window.sigmaApi.getQueueEntries({ limit, offset });
+    if (offset === 0) {
+      setQueueEntries(entries);
+    } else {
+      setQueueEntries((prev) => {
+        const seen = new Set(prev.map((p) => `${p.gameId}:${p.profile}`));
+        return [...prev, ...entries.filter((e) => !seen.has(`${e.gameId}:${e.profile}`))];
+      });
+    }
   }, []);
 
   const refreshAllData = useCallback(async () => {
@@ -138,7 +155,7 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       window.sigmaApi.getGames(),
       window.sigmaApi.getAnalyses(),
       window.sigmaApi.getQueueStatus(),
-      window.sigmaApi.getQueueEntries(),
+      window.sigmaApi.getQueueEntries({ limit: 40, offset: 0 }),
       window.sigmaApi.getStockfishStatus(),
     ]);
     setSettings(s);
@@ -173,7 +190,19 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const offImp = api.onImportProgress(setImportProgress);
     const offQ = api.onQueueStatus(setQueueStatus);
     const offSf = api.onStockfishStatus(setStockfishStatus);
-    const offData = api.onDataChanged(() => {
+    // Scoped reload: don't blindly re-read every table on every background analysis completion!
+    const offData = api.onDataChanged((reason) => {
+      if (reason === 'profile') {
+        void api.getProfile().then(setProfileRecord);
+        return;
+      }
+      if (reason === 'analysis') {
+        void Promise.all([api.getAnalyses(), api.getGames()]).then(([aList, gList]) => {
+          setAnalyses(aList);
+          setGames(gList);
+        });
+        return;
+      }
       void refreshAllData();
     });
 
@@ -185,7 +214,6 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [refreshAllData]);
 
-  // Listen to OS dark mode changes when theme === 'system'
   useEffect(() => {
     applyThemeClass(settings.theme);
     if (settings.theme !== 'system' || !window.matchMedia) return;
@@ -195,22 +223,19 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => mq.removeEventListener('change', handler);
   }, [settings.theme]);
 
-  const updateSettings = useCallback(
-    async (patch: Partial<AppSettings>) => {
-      if (!window.sigmaApi) return;
-      const saved = await window.sigmaApi.updateSettings(patch);
-      setSettings(saved);
-      applyThemeClass(saved.theme);
-    },
-    []
-  );
+  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    if (!window.sigmaApi) return;
+    const saved = await window.sigmaApi.updateSettings(patch);
+    setSettings(saved);
+    applyThemeClass(saved.theme);
+  }, []);
 
   const resetSettings = useCallback(async () => {
     if (!window.sigmaApi) return;
     const saved = await window.sigmaApi.resetSettings();
     setSettings(saved);
     applyThemeClass(saved.theme);
-    pushToast('Einstellungen auf Standard zurückgesetzt.', 'info');
+    pushToast('Einstellungen auf ressourcenschonende Standardwerte zurückgesetzt.', 'info');
   }, [pushToast]);
 
   const connectProfile = useCallback(
@@ -218,7 +243,10 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!window.sigmaApi) throw new Error('Desktop-API nicht verfügbar.');
       await window.sigmaApi.connectProfile(username, backfillLimit);
       await refreshAllData();
-      pushToast(`Verbunden mit ${username} — letzte ${backfillLimit} Partien werden geladen und analysiert.`, 'success');
+      pushToast(
+        `Verbunden mit ${username} — neueste 5 Partien werden zuerst schnell analysiert.`,
+        'success'
+      );
     },
     [refreshAllData, pushToast]
   );
@@ -227,12 +255,13 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!window.sigmaApi) return;
     try {
       await window.sigmaApi.refreshProfile();
-      await refreshAllData();
+      const prof = await window.sigmaApi.getProfile();
+      setProfileRecord(prof);
       pushToast('Chess.com-Profil und Ratings aktualisiert.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Profilabruf fehlgeschlagen.', 'error');
     }
-  }, [refreshAllData, pushToast]);
+  }, [pushToast]);
 
   const importGames = useCallback(
     async (opts: {
@@ -284,11 +313,23 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const prioritizeGame = useCallback(
-    async (gameId: string, force = false, intensity?: EngineIntensity) => {
+    async (
+      gameId: string,
+      force = false,
+      intensity?: EngineIntensity,
+      profile?: AnalysisProfile
+    ) => {
       if (!window.sigmaApi) return;
-      await window.sigmaApi.prioritizeGame(gameId, force, intensity);
-      await refreshQueueEntries();
-      pushToast(force ? 'Neu-Analyse priorisiert gestartet.' : 'Partie nach vorne in die Warteschlange gesetzt.', 'success');
+      await window.sigmaApi.prioritizeGame(gameId, force, intensity, profile);
+      await refreshQueueEntries(40, 0);
+      pushToast(
+        profile === 'deep'
+          ? 'Vertiefende Analyse priorisiert eingereiht.'
+          : force
+          ? 'Neu-Analyse priorisiert gestartet.'
+          : 'Partie nach vorne in die Warteschlange gesetzt.',
+        'success'
+      );
     },
     [refreshQueueEntries, pushToast]
   );

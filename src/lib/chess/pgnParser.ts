@@ -443,6 +443,7 @@ export function normalizeChessComGame(
 
   const hasAnnotatedEvals = parsed.annotationMeta.hasEvalTags;
   const dataSourceLabel = hasAnnotatedEvals ? 'chesscom_annotated_pgn' : 'chesscom_game_only';
+  const openingSeq = parsed.sanList.slice(0, 6).join(' ');
 
   return {
     id,
@@ -473,6 +474,7 @@ export function normalizeChessComGame(
     openingName: opening.openingName,
     openingSource: opening.openingSource,
     ecoUrl,
+    openingSeq,
     moveCount: Math.ceil(parsed.moves.length / 2),
     plyCount: parsed.moves.length,
     archiveKey: archiveKeyFromTimestamp(endTime),
@@ -541,6 +543,7 @@ export function normalizeManualPgnGame(
 
   const hasAnnotatedEvals = parsed.annotationMeta.hasEvalTags;
   const isChessCom = /chess\.com/i.test(headers.Site ?? '') || /chess\.com/i.test(headers.Link ?? '');
+  const openingSeq = parsed.sanList.slice(0, 6).join(' ');
 
   return {
     game: {
@@ -572,6 +575,7 @@ export function normalizeManualPgnGame(
       openingName: opening.openingName,
       openingSource: opening.openingSource,
       ecoUrl: headers.ECOUrl,
+      openingSeq,
       moveCount: Math.ceil(parsed.moves.length / 2),
       plyCount: parsed.moves.length,
       archiveKey: archiveKeyFromTimestamp(endTime),

@@ -2,6 +2,7 @@ export type GameResult = 'win' | 'loss' | 'draw';
 export type TimeClass = 'bullet' | 'blitz' | 'rapid' | 'daily' | 'other';
 export type PlayerColor = 'white' | 'black';
 export type EngineIntensity = 'fast' | 'standard' | 'deep';
+export type AnalysisProfile = 'quick' | 'deep';
 export type ResourceProfile = 'quiet' | 'balanced' | 'fast' | 'max' | 'custom';
 export type BoardTheme = 'slate' | 'wood' | 'sage' | 'ocean';
 export type GamePhase = 'opening' | 'middlegame' | 'endgame';
@@ -126,6 +127,7 @@ export interface PhaseStats {
 
 export interface StoredAnalysis {
   gameId: string;
+  profile?: AnalysisProfile; // 'quick' (Erst-Analyse) | 'deep' (Vertiefende Analyse)
   source: AnalysisSource;
   engineVersion: string;
   engineName: string;
@@ -181,12 +183,16 @@ export interface StoredGame {
   openingName: string;
   openingSource: 'pgn' | 'eco-url' | 'local-db' | 'unknown';
   ecoUrl?: string;
+  openingSeq?: string; // Precomputed first 6 SAN moves for fast opening details
   moveCount: number;
   plyCount: number;
   archiveKey: string;
   hasChessComAnnotations: boolean;
   pgnMeta?: PgnAnnotationMeta;
   analyzed: boolean;
+  hasQuickAnalysis?: boolean;
+  hasDeepAnalysis?: boolean;
+  analysisProfile?: AnalysisProfile;
   analysisSource?: AnalysisSource;
   analysisEngineVersion?: string;
   analysisDepth?: number;
@@ -254,11 +260,14 @@ export interface AppSettings {
   autoCheckIntervalMinutes: number;
   minimizeToTray: boolean;
   launchAtStartup: boolean; // default false!
+  enableDeepPass: boolean; // Phase 3 low-priority deep analysis
   engineIntensity: EngineIntensity;
   resourceProfile: ResourceProfile;
-  engineThreads: number;
-  engineHashMb: number;
-  engineDepth: number;
+  cpuLimitPercent: number; // Target % of TOTAL logical PC CPU capacity (default 10%)
+  engineThreads: number; // Default 1!
+  engineHashMb: number; // Default conservative (e.g. 128 MB)
+  engineDepth: number; // Deep/manual target depth
+  quickDepth: number; // Phase 1 & 2 quick pass depth (default 10)
   engineMoveTimeMs: number;
   multiPv: number;
   boardTheme: BoardTheme;
@@ -310,6 +319,25 @@ export interface TrainerCard {
   updatedAt: number;
 }
 
+export interface TrainerStatsSummary {
+  total: number;
+  due: number;
+  mistakes: number;
+  openings: number;
+  endgames: number;
+  totalAttempts: number;
+  totalSuccesses: number;
+  hitRate: number;
+}
+
+export interface TrainerPageResult {
+  cards: TrainerCard[];
+  totalMatching: number;
+  offset: number;
+  limit: number;
+  stats: TrainerStatsSummary;
+}
+
 export interface TrainingDiagnostics {
   importedGames: number;
   eligibleGames: number;
@@ -319,12 +347,15 @@ export interface TrainingDiagnostics {
   mistakeCards: number;
   endgameCards: number;
   totalCards: number;
+  computedAt?: number;
   excludedReasons: Array<{ reason: string; count: number; sampleGameIds: string[] }>;
 }
 
 export interface QueueEntry {
   gameId: string;
-  priority: number; // higher = sooner (e.g. 1000 for newly arrived / user prioritized)
+  profile: AnalysisProfile;
+  phase: 1 | 2 | 3; // 1 = newest 5 quick, 2 = remaining 500 quick, 3 = deep pass
+  priority: number;
   status: 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
   currentPly: number;
   totalPlies: number;
@@ -335,12 +366,12 @@ export interface QueueEntry {
   error?: string;
   addedAt: number;
   updatedAt: number;
-  // joined display fields
   opponentName?: string;
   dateIso?: string;
   userColor?: PlayerColor;
   timeClass?: TimeClass;
   moveCount?: number;
+  rules?: string;
 }
 
 export interface SystemResources {
@@ -369,9 +400,15 @@ export interface BackgroundQueueStatus {
   running: boolean;
   paused: boolean;
   mode: 'watch_new' | 'backfill_then_watch' | 'idle';
+  activePhase: 0 | 1 | 2 | 3;
+  activeProfile: AnalysisProfile | null;
   importedCount: number;
   analyzedCount: number;
+  quickDoneCount: number;
+  deepDoneCount: number;
   pendingCount: number;
+  pendingQuickCount: number;
+  pendingDeepCount: number;
   errorCount: number;
   currentGameId: string | null;
   currentOpponent: string | null;
@@ -383,10 +420,21 @@ export interface BackgroundQueueStatus {
   currentNps: number;
   lastChessComSyncAt: number | null;
   syncStatusMessage: string;
+  resourceProfile: ResourceProfile;
+  cpuLimitPercent: number;
   activeThreads: number;
   activeHashMb: number;
   activeIntensity: EngineIntensity;
   engineVersion: string | null;
+  /** Actual measured Stockfish process CPU % relative to TOTAL logical CPU capacity (0..100). */
+  engineCpuPercent: number;
+  /** Stockfish share relative to a single logical core (0..N*100). */
+  engineSingleCorePercent: number;
+  /** Overall OS CPU load from all processes (0..100). */
+  systemCpuPercent: number | null;
+  /** Current duty-cycle throttle pause (ms) between positions. */
+  throttlePauseMs: number;
+  /** Backwards-compat alias (= engineCpuPercent when running, 0 when idle). */
   cpuPercent: number | null;
   freeRamMb: number;
   totalRamMb: number;
@@ -405,4 +453,21 @@ export interface ImportProgress {
   gamesRemaining: number;
   message: string;
   error?: string;
+}
+
+export interface OpeningDetailSummary {
+  eco: string;
+  openingName: string;
+  gamesCount: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  scoreRate: number;
+  avgUserRating: number | null;
+  analyzedGames: number;
+  openingMistakes: number;
+  openingBlunders: number;
+  topSequences: Array<{ sequence: string; count: number }>;
+  goodGames: Array<{ id: string; opponentName: string; dateIso: string; result: GameResult }>;
+  recentGames: Array<{ id: string; opponentName: string; dateIso: string; result: GameResult }>;
 }

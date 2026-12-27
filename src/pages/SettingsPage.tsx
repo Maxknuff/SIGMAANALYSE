@@ -11,14 +11,14 @@ import {
   User,
 } from 'lucide-react';
 import { useDesktop } from '@/components/providers/DesktopProvider';
-import type { BoardTheme, EngineIntensity, ResourceProfile } from '@/types/chess';
+import type { BoardTheme, ResourceProfile } from '@/types/chess';
 
 const RESOURCE_LABELS: Record<ResourceProfile, { title: string; desc: string }> = {
-  quiet: { title: 'Leise', desc: '1 Thread · wenig CPU-Last' },
-  balanced: { title: 'Ausgewogen', desc: 'Ca. 50 % CPU (Standard)' },
-  fast: { title: 'Schnell', desc: 'Ca. 75 % CPU-Leistung' },
-  max: { title: 'Maximal', desc: 'Alle CPU-Kerne nutzen' },
-  custom: { title: 'Manuell', desc: 'Eigene Werte festlegen' },
+  quiet: { title: 'Energiesparend', desc: '1 Thread · ~5 % Gesamt-CPU' },
+  balanced: { title: 'Ausgewogen', desc: '1 Thread · ~10 % CPU (Standard)' },
+  fast: { title: 'Schnell', desc: 'Bis 2 Threads · ~25 % CPU' },
+  max: { title: 'Maximal', desc: 'Hohe CPU-Leistung (Opt-in)' },
+  custom: { title: 'Manuell', desc: 'Eigene Grenzwerte' },
 };
 
 export const SettingsPage: React.FC = () => {
@@ -180,13 +180,25 @@ export const SettingsPage: React.FC = () => {
 
         {/* Resource Profiles */}
         <div>
-          <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">Ressourcenprofil</div>
+          <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">
+            Ressourcenprofil (begrenzt ausschließlich Stockfish, nicht die Oberfläche)
+          </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 text-xs">
             {(['quiet', 'balanced', 'fast', 'max', 'custom'] as ResourceProfile[]).map((p) => (
               <button
                 key={p}
                 type="button"
-                onClick={() => void updateSettings({ resourceProfile: p })}
+                onClick={() => {
+                  const cpu = p === 'quiet' ? 5 : p === 'balanced' ? 10 : p === 'fast' ? 25 : p === 'max' ? 100 : settings.cpuLimitPercent;
+                  const thr = p === 'quiet' || p === 'balanced' ? 1 : p === 'fast' ? Math.min(2, systemResources?.cpuCores ?? 2) : p === 'max' ? Math.max(1, (systemResources?.cpuCores ?? 4) - 1) : settings.engineThreads;
+                  const hash = p === 'quiet' ? 64 : p === 'balanced' ? 128 : p === 'fast' ? 256 : p === 'max' ? 512 : settings.engineHashMb;
+                  void updateSettings({
+                    resourceProfile: p,
+                    cpuLimitPercent: cpu,
+                    engineThreads: thr,
+                    engineHashMb: hash,
+                  });
+                }}
                 className={`rounded-2xl border p-2.5 text-left transition ${
                   settings.resourceProfile === p
                     ? 'border-[var(--accent)] bg-sky-500/12'
@@ -200,40 +212,62 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        {/* True CPU Limit Slider */}
+        <div className="rounded-2xl bg-slate-900/4 p-3.5 text-xs dark:bg-white/6">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Stockfish CPU-Grenzwert (% der gesamten PC-Leistung)</span>
+            <span className="font-mono font-bold text-sky-600">≤ {settings.cpuLimitPercent} %</span>
+          </div>
+          <input
+            type="range"
+            min={5}
+            max={100}
+            step={5}
+            value={settings.cpuLimitPercent}
+            onChange={(e) =>
+              void updateSettings({
+                resourceProfile: 'custom',
+                cpuLimitPercent: Number(e.target.value),
+              })
+            }
+            className="mt-2 w-full accent-sky-600"
+          />
+          <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
+            Standardwert: 10 %. Wird über niedrige Windows-Prozesspriorität und exakte Duty-Cycle-Pausen zwischen den Stellungen durchgesetzt.
+          </p>
+        </div>
+
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-xs">
           <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Intensität</span>
-            <select
-              value={settings.engineIntensity}
-              onChange={(e) => {
-                const intensity = e.target.value as EngineIntensity;
-                const d = intensity === 'fast' ? 12 : intensity === 'deep' ? 18 : 15;
-                void updateSettings({ engineIntensity: intensity, engineDepth: d });
-              }}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65"
-            >
-              <option value="fast">Schnell</option>
-              <option value="standard">Standard</option>
-              <option value="deep">Tiefgehend</option>
-            </select>
+            <span className="text-[var(--text-secondary)]">Tiefe (Erst-Analyse)</span>
+            <input type="number" min={7} max={14} value={settings.quickDepth ?? 10} onChange={(e) => void updateSettings({ quickDepth: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
           </label>
           <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Tiefe</span>
-            <input type="number" min={6} max={24} value={settings.engineDepth} onChange={(e) => void updateSettings({ engineDepth: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
+            <span className="text-[var(--text-secondary)]">Tiefe (Vertiefend)</span>
+            <input type="number" min={12} max={24} value={settings.engineDepth} onChange={(e) => void updateSettings({ engineDepth: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
           </label>
           <label className="space-y-1">
             <span className="text-[var(--text-secondary)]">Suchzeit (ms, 0=Tiefe)</span>
             <input type="number" min={0} max={30000} step={250} value={settings.engineMoveTimeMs} onChange={(e) => void updateSettings({ engineMoveTimeMs: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
           </label>
           <label className="space-y-1">
-            <span className="text-[var(--text-secondary)]">Threads</span>
+            <span className="text-[var(--text-secondary)]">Threads (Std: 1)</span>
             <input type="number" min={1} max={systemResources?.cpuCores ?? 32} value={settings.engineThreads} onChange={(e) => void updateSettings({ resourceProfile: 'custom', engineThreads: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
           </label>
           <label className="space-y-1">
             <span className="text-[var(--text-secondary)]">Hash (MB)</span>
-            <input type="number" min={32} max={8192} step={64} value={settings.engineHashMb} onChange={(e) => void updateSettings({ resourceProfile: 'custom', engineHashMb: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
+            <input type="number" min={32} max={4096} step={32} value={settings.engineHashMb} onChange={(e) => void updateSettings({ resourceProfile: 'custom', engineHashMb: Number(e.target.value) })} className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 dark:bg-slate-900/65" />
           </label>
         </div>
+
+        <label className="inline-flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={settings.enableDeepPass !== false}
+            onChange={(e) => void updateSettings({ enableDeepPass: e.target.checked })}
+          />
+          Nach Schnell-Analysen automatisch Phase 3 (vertiefende Analyse mit niedriger Priorität) ausführen
+        </label>
       </section>
 
       {/* Appearance & Desktop Tray */}

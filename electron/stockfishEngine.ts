@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import os from 'node:os';
 import { Chess } from 'chess.js';
 import type {
+  AnalysisProfile,
   AnalyzedMove,
   EngineIntensity,
   EnginePvLine,
@@ -28,6 +30,7 @@ export interface NativeEvalOptions {
   depth: number;
   moveTimeMs?: number;
   multiPv?: number;
+  chess960?: boolean;
   signal?: AbortSignal;
   onUpdate?: (depth: number, nps: number, pvLines: EnginePvLine[]) => void;
 }
@@ -36,31 +39,92 @@ export interface NativeEvalResult {
   fen: string;
   depth: number;
   nps: number;
+  searchMs: number;
   score: EngineScore;
   bestMoveUci: string | null;
   pvLines: EnginePvLine[];
+}
+
+/**
+ * Compute exact duty-cycle sleep duration (ms) after a position search took `searchMs`
+ * so the Stockfish process averages at most `cpuLimitPercent` of TOTAL logical CPU capacity.
+ */
+export function computeThrottlePauseMs(
+  searchMs: number,
+  cpuLimitPercent: number,
+  threads: number,
+  logicalCores: number
+): number {
+  if (cpuLimitPercent >= 99) return 0;
+  const cores = Math.max(1, logicalCores || 4);
+  const thr = Math.max(1, Math.min(cores, threads || 1));
+  const targetShare = Math.max(0.03, Math.min(1, cpuLimitPercent / 100));
+  const activeShare = Math.min(1, thr / cores);
+  if (targetShare >= activeShare) {
+    return 0; // Active threads alone already stay within the total-CPU budget
+  }
+  const dutyCycle = Math.max(0.05, Math.min(1, targetShare / activeShare));
+  const rawPause = searchMs * ((1 - dutyCycle) / dutyCycle);
+  // Clamp single pause slice so pausing/aborting stays responsive (<= 1500ms)
+  return Math.max(0, Math.min(1500, Math.round(rawPause)));
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Analyse abgebrochen', 'AbortError'));
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export class NativeStockfishEngine {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private buffer = '';
   private listeners = new Set<(line: string) => void>();
-  private threads = 2;
-  private hashMb = 256;
-  private multiPv = 3;
+  private threads = 1;
+  private hashMb = 128;
+  private multiPv = 1;
+  private chess960 = false;
   private ready = false;
   public engineName = 'Stockfish 19';
   private activeSearchId = 0;
 
   constructor(private readonly binaryPath: string) {}
 
-  async start(opts: { threads: number; hashMb: number; multiPv: number }): Promise<void> {
+  getPid(): number | null {
+    return this.proc?.pid ?? null;
+  }
+
+  isAlive(): boolean {
+    return Boolean(this.proc && !this.proc.killed && this.ready);
+  }
+
+  async start(opts: {
+    threads: number;
+    hashMb: number;
+    multiPv: number;
+    chess960?: boolean;
+    lowPriority?: boolean;
+  }): Promise<void> {
     this.threads = Math.max(1, Math.min(64, Math.round(opts.threads || 1)));
-    this.hashMb = Math.max(16, Math.min(16384, Math.round(opts.hashMb || 256)));
-    this.multiPv = Math.max(1, Math.min(5, Math.round(opts.multiPv || 3)));
+    this.hashMb = Math.max(16, Math.min(8192, Math.round(opts.hashMb || 128)));
+    this.multiPv = Math.max(1, Math.min(5, Math.round(opts.multiPv || 1)));
+    this.chess960 = Boolean(opts.chess960);
 
     if (this.proc && this.ready) {
-      await this.configure(this.threads, this.hashMb, this.multiPv);
+      await this.configure(this.threads, this.hashMb, this.multiPv, this.chess960);
+      this.applyPriority(opts.lowPriority !== false);
       return;
     }
 
@@ -74,6 +138,10 @@ export class NativeStockfishEngine {
       this.proc = proc;
       this.buffer = '';
       this.ready = false;
+
+      if (proc.pid && opts.lowPriority !== false) {
+        this.applyPriority(true);
+      }
 
       let settled = false;
       const timer = setTimeout(() => {
@@ -105,6 +173,7 @@ export class NativeStockfishEngine {
               proc.stdin.write(`setoption name Threads value ${this.threads}\n`);
               proc.stdin.write(`setoption name Hash value ${this.hashMb}\n`);
               proc.stdin.write(`setoption name MultiPV value ${this.multiPv}\n`);
+              proc.stdin.write(`setoption name UCI_Chess960 value ${this.chess960 ? 'true' : 'false'}\n`);
               proc.stdin.write('isready\n');
             } else if (line.trim() === 'readyok') {
               settled = true;
@@ -133,14 +202,34 @@ export class NativeStockfishEngine {
     });
   }
 
-  async configure(threads: number, hashMb: number, multiPv: number): Promise<void> {
+  private applyPriority(low: boolean): void {
+    const pid = this.proc?.pid;
+    if (!pid) return;
+    try {
+      const target = low ? os.constants.priority.PRIORITY_LOW : os.constants.priority.PRIORITY_NORMAL;
+      os.setPriority(pid, target);
+    } catch {
+      // Ignore if platform denies priority adjustment
+    }
+  }
+
+  async configure(
+    threads: number,
+    hashMb: number,
+    multiPv: number,
+    chess960?: boolean,
+    lowPriority?: boolean
+  ): Promise<void> {
     this.threads = Math.max(1, Math.min(64, Math.round(threads || 1)));
-    this.hashMb = Math.max(16, Math.min(16384, Math.round(hashMb || 256)));
-    this.multiPv = Math.max(1, Math.min(5, Math.round(multiPv || 3)));
+    this.hashMb = Math.max(16, Math.min(8192, Math.round(hashMb || 128)));
+    this.multiPv = Math.max(1, Math.min(5, Math.round(multiPv || 1)));
+    if (typeof chess960 === 'boolean') this.chess960 = chess960;
+    if (typeof lowPriority === 'boolean') this.applyPriority(lowPriority);
     if (!this.proc || !this.ready) return;
     this.send(`setoption name Threads value ${this.threads}`);
     this.send(`setoption name Hash value ${this.hashMb}`);
     this.send(`setoption name MultiPV value ${this.multiPv}`);
+    this.send(`setoption name UCI_Chess960 value ${this.chess960 ? 'true' : 'false'}`);
     await this.waitReady();
   }
 
@@ -198,6 +287,12 @@ export class NativeStockfishEngine {
       this.multiPv = Math.max(1, Math.min(5, Math.round(opts.multiPv)));
       this.send(`setoption name MultiPV value ${this.multiPv}`);
     }
+    if (typeof opts.chess960 === 'boolean' && opts.chess960 !== this.chess960) {
+      this.chess960 = opts.chess960;
+      this.send(`setoption name UCI_Chess960 value ${this.chess960 ? 'true' : 'false'}`);
+    }
+
+    const startWall = performance.now();
 
     return new Promise((resolve, reject) => {
       const latestByPv = new Map<number, ParsedUciInfo>();
@@ -249,6 +344,7 @@ export class NativeStockfishEngine {
             fen,
             depth: maxDepth || opts.depth,
             nps: lastNps,
+            searchMs: Math.max(1, performance.now() - startWall),
             score,
             bestMoveUci: bm.bestmove ?? primary?.pvUci[0] ?? null,
             pvLines,
@@ -266,9 +362,9 @@ export class NativeStockfishEngine {
 
       this.send(`position fen ${fen}`);
       if (opts.moveTimeMs && opts.moveTimeMs > 0) {
-        this.send(`go movetime ${Math.max(100, Math.round(opts.moveTimeMs))}`);
+        this.send(`go movetime ${Math.max(80, Math.round(opts.moveTimeMs))}`);
       } else {
-        this.send(`go depth ${Math.max(6, Math.min(26, Math.round(opts.depth)))}`);
+        this.send(`go depth ${Math.max(6, Math.min(24, Math.round(opts.depth)))}`);
       }
     });
   }
@@ -304,7 +400,7 @@ function terminalPositionEval(fen: string): NativeEvalResult | null {
         type: 'mate',
         value: chess.turn() === 'b' ? 1 : -1,
       };
-      return { fen, depth: 0, nps: 0, score, bestMoveUci: null, pvLines: [] };
+      return { fen, depth: 0, nps: 0, searchMs: 0, score, bestMoveUci: null, pvLines: [] };
     }
     if (
       chess.isDraw() ||
@@ -312,7 +408,7 @@ function terminalPositionEval(fen: string): NativeEvalResult | null {
       chess.isInsufficientMaterial() ||
       chess.isThreefoldRepetition()
     ) {
-      return { fen, depth: 0, nps: 0, score: { type: 'cp', value: 0 }, bestMoveUci: null, pvLines: [] };
+      return { fen, depth: 0, nps: 0, searchMs: 0, score: { type: 'cp', value: 0 }, bestMoveUci: null, pvLines: [] };
     }
   } catch {
     return null;
@@ -323,21 +419,44 @@ function terminalPositionEval(fen: string): NativeEvalResult | null {
 export interface AnalyzeGameNativeOptions {
   engine: NativeStockfishEngine;
   game: StoredGame;
+  profile: AnalysisProfile;
   intensity: EngineIntensity;
   depth: number;
   moveTimeMs: number;
   multiPv: number;
+  threads: number;
+  cpuLimitPercent: number;
   signal?: AbortSignal;
   isPaused?: () => boolean;
-  onProgress?: (p: { currentPly: number; totalPlies: number; currentDepth: number; nps: number }) => void;
+  onProgress?: (p: {
+    currentPly: number;
+    totalPlies: number;
+    currentDepth: number;
+    nps: number;
+    pauseMs: number;
+  }) => void;
 }
 
 export async function analyzeGameNative(
   opts: AnalyzeGameNativeOptions
 ): Promise<StoredAnalysis> {
-  const { engine, game, intensity, depth, moveTimeMs, multiPv, signal, isPaused, onProgress } = opts;
+  const {
+    engine,
+    game,
+    profile,
+    intensity,
+    depth,
+    moveTimeMs,
+    multiPv,
+    threads,
+    cpuLimitPercent,
+    signal,
+    isPaused,
+    onProgress,
+  } = opts;
+
   if (!game.isStandardVariant) {
-    throw new Error(`Variante „${game.rules}“ wird für Standard-Stockfish-Analysen nicht unterstützt.`);
+    throw new Error(`Variante „${game.rules}“ wird aktuell nicht für Standard-Stockfish-Analysen unterstützt.`);
   }
 
   const parsed = parsePgnMoves(game.pgn);
@@ -345,18 +464,20 @@ export async function analyzeGameNative(
     throw new Error(parsed.error ?? 'Partie enthält keine gültigen Züge.');
   }
 
+  const logicalCores = Math.max(1, os.cpus().length || 4);
   await engine.newGame();
 
   const totalPlies = parsed.moves.length;
   const uniqueFens: string[] = [parsed.startFen, ...parsed.moves.map((m) => m.fenAfter)];
   const positionEvals: NativeEvalResult[] = [];
+  let lastProgressEmit = 0;
 
   for (let i = 0; i < uniqueFens.length; i++) {
     while (isPaused && isPaused()) {
       if (signal?.aborted) {
         throw new DOMException('Analyse abgebrochen', 'AbortError');
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await abortableSleep(180, signal);
     }
     if (signal?.aborted) {
       throw new DOMException('Analyse abgebrochen', 'AbortError');
@@ -364,6 +485,7 @@ export async function analyzeGameNative(
 
     const fen = uniqueFens[i];
     const term = terminalPositionEval(fen);
+    let pauseMs = 0;
     if (term) {
       positionEvals.push(term);
     } else {
@@ -371,18 +493,38 @@ export async function analyzeGameNative(
         depth,
         moveTimeMs,
         multiPv,
+        chess960: game.rules === 'chess960',
         signal,
         onUpdate: (liveDepth, nps) => {
-          onProgress?.({ currentPly: i, totalPlies, currentDepth: liveDepth, nps });
+          const now = Date.now();
+          if (now - lastProgressEmit >= 450) {
+            lastProgressEmit = now;
+            onProgress?.({ currentPly: i, totalPlies, currentDepth: liveDepth, nps, pauseMs: 0 });
+          }
         },
       });
       positionEvals.push(evalRes);
+
+      // True duty-cycle CPU throttle between positions (never restarts Stockfish!)
+      pauseMs = computeThrottlePauseMs(evalRes.searchMs, cpuLimitPercent, threads, logicalCores);
+      if (pauseMs > 0) {
+        onProgress?.({
+          currentPly: Math.min(i + 1, totalPlies),
+          totalPlies,
+          currentDepth: evalRes.depth,
+          nps: evalRes.nps,
+          pauseMs,
+        });
+        await abortableSleep(pauseMs, signal);
+      }
     }
+
     onProgress?.({
       currentPly: Math.min(i, totalPlies),
       totalPlies,
-      currentDepth: depth,
+      currentDepth: positionEvals[positionEvals.length - 1]?.depth ?? depth,
       nps: positionEvals[positionEvals.length - 1]?.nps ?? 0,
+      pauseMs,
     });
   }
 
@@ -455,6 +597,7 @@ export async function analyzeGameNative(
 
   return {
     gameId: game.id,
+    profile,
     source: 'local_stockfish',
     engineVersion: engine.engineName,
     engineName: engine.engineName,

@@ -1,10 +1,13 @@
 import type {
+  AnalysisProfile,
   AppSettings,
   BackgroundQueueStatus,
   EngineIntensity,
   EnginePvLine,
   EngineScore,
   ImportProgress,
+  OpeningDetailSummary,
+  PlayerColor,
   QueueEntry,
   StockfishStatus,
   StoredAnalysis,
@@ -12,8 +15,11 @@ import type {
   StoredProfileRecord,
   SystemResources,
   TrainerCard,
+  TrainerPageResult,
+  TrainerStatsSummary,
   TrainingDiagnostics,
 } from '@/types/chess';
+import type { OpeningStatRow } from '@/lib/stats/analytics';
 
 export interface LiveEvalResult {
   fen: string;
@@ -37,6 +43,14 @@ export interface DbPathsInfo {
   stockfishDir: string;
 }
 
+export interface TrainerQueryOptions {
+  mode: 'all' | 'mistakes' | 'opening' | 'endgame';
+  difficulty: 'beginner' | 'intermediate' | 'advanced';
+  colorFilter: PlayerColor | 'both';
+  offset?: number;
+  limit?: number;
+}
+
 export interface SigmaDesktopApi {
   // Meta & System
   getSystemResources: () => Promise<SystemResources>;
@@ -54,7 +68,7 @@ export interface SigmaDesktopApi {
   ensureStockfishInstalled: (force?: boolean) => Promise<StockfishStatus>;
   evaluatePositionLive: (
     fen: string,
-    opts?: { depth?: number; moveTimeMs?: number; multiPv?: number }
+    opts?: { depth?: number; moveTimeMs?: number; multiPv?: number; chess960?: boolean }
   ) => Promise<LiveEvalResult>;
   stopLiveEval: () => Promise<void>;
 
@@ -82,24 +96,40 @@ export interface SigmaDesktopApi {
   getGameById: (id: string) => Promise<StoredGame | null>;
   deleteGame: (id: string) => Promise<void>;
   getAnalyses: () => Promise<StoredAnalysis[]>;
-  getAnalysisByGameId: (gameId: string) => Promise<StoredAnalysis | null>;
+  getAnalysisByGameId: (gameId: string, profile?: AnalysisProfile) => Promise<StoredAnalysis | null>;
   clearAllData: (onlyCurrentUser?: boolean) => Promise<void>;
 
-  // Background Analysis Queue
+  // Cached Openings
+  getOpeningStatsCached: (colorFilter?: PlayerColor | 'both') => Promise<OpeningStatRow[]>;
+  getOpeningDetail: (
+    eco: string,
+    openingName: string,
+    colorFilter?: PlayerColor | 'both'
+  ) => Promise<OpeningDetailSummary>;
+
+  // Background Analysis Queue (3-phase, paginated)
   getQueueStatus: () => Promise<BackgroundQueueStatus>;
-  getQueueEntries: () => Promise<QueueEntry[]>;
+  getQueueEntries: (opts?: { limit?: number; offset?: number }) => Promise<QueueEntry[]>;
   startQueue: () => Promise<void>;
   pauseQueue: () => Promise<void>;
   resumeQueue: () => Promise<void>;
   cancelCurrentAnalysis: () => Promise<void>;
   enqueuePendingBackfill: (limit?: number) => Promise<number>;
   enqueueAllUnanalyzed: () => Promise<number>;
-  prioritizeGame: (gameId: string, forceReanalyze?: boolean, intensity?: EngineIntensity) => Promise<void>;
+  enqueueDeepPass: (limit?: number) => Promise<number>;
+  prioritizeGame: (
+    gameId: string,
+    forceReanalyze?: boolean,
+    intensity?: EngineIntensity,
+    profile?: AnalysisProfile
+  ) => Promise<void>;
   resetQueue: () => Promise<void>;
 
-  // Training
+  // Paginated Training (never loads all 2,340+ cards at once!)
+  getTrainerStats: () => Promise<TrainerStatsSummary>;
+  getTrainerCardsPage: (opts: TrainerQueryOptions) => Promise<TrainerPageResult>;
   getTrainerCards: () => Promise<TrainerCard[]>;
-  rebuildTrainerCards: () => Promise<{ cards: TrainerCard[]; diagnostics: TrainingDiagnostics }>;
+  rebuildTrainerCards: () => Promise<{ stats: TrainerStatsSummary; diagnostics: TrainingDiagnostics }>;
   getTrainingDiagnostics: () => Promise<TrainingDiagnostics>;
   saveTrainerCard: (card: TrainerCard) => Promise<void>;
 
@@ -113,7 +143,7 @@ export interface SigmaDesktopApi {
   onImportProgress: (cb: (p: ImportProgress) => void) => () => void;
   onQueueStatus: (cb: (s: BackgroundQueueStatus) => void) => () => void;
   onStockfishStatus: (cb: (s: StockfishStatus) => void) => () => void;
-  onDataChanged: (cb: () => void) => () => void;
+  onDataChanged: (cb: (reason?: string) => void) => () => void;
   onNavigate: (cb: (path: string) => void) => () => void;
 }
 

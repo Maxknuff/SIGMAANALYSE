@@ -3,70 +3,92 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  AnalysisProfile,
   AppSettings,
   EngineIntensity,
+  OpeningDetailSummary,
+  PlayerColor,
   QueueEntry,
   ResourceProfile,
   StoredAnalysis,
   StoredGame,
   StoredProfileRecord,
   TrainerCard,
+  TrainerPageResult,
+  TrainerStatsSummary,
+  TrainingDiagnostics,
 } from '@/types/chess';
+import { computeOpeningStats, type OpeningStatRow } from '@/lib/stats/analytics';
 
-export function computeRecommendedDefaults(): Pick<
-  AppSettings,
-  'engineThreads' | 'engineHashMb' | 'engineDepth' | 'engineMoveTimeMs' | 'multiPv'
-> {
-  const cores = Math.max(1, os.cpus().length || 4);
-  const totalRamMb = Math.round(os.totalmem() / (1024 * 1024));
-  const balancedThreads = Math.max(1, Math.min(cores - 1, Math.floor(cores * 0.5)));
-  const balancedHash = Math.max(64, Math.min(1024, Math.floor(totalRamMb / 16 / 64) * 64));
-  return {
-    engineThreads: balancedThreads,
-    engineHashMb: balancedHash || 256,
-    engineDepth: 14,
-    engineMoveTimeMs: 0,
-    multiPv: 3,
-  };
-}
-
+/**
+ * Conservative, background-friendly resource presets.
+ * `cpuLimitPercent` targets % of TOTAL logical PC CPU capacity across all cores.
+ * Default (`balanced`) uses 1 thread and caps Stockfish to ~10% of total CPU capacity!
+ */
 export function getResourcePreset(
   profile: ResourceProfile,
   cpuCores: number,
   totalRamMb: number
-): { threads: number; hashMb: number } {
+): { threads: number; hashMb: number; cpuLimitPercent: number } {
   const cores = Math.max(1, cpuCores || 4);
   const ram = Math.max(2048, totalRamMb || 8192);
-  const clampHash = (mb: number) => Math.max(32, Math.min(4096, Math.round(mb / 32) * 32));
+  const clampHash = (mb: number) => Math.max(32, Math.min(2048, Math.round(mb / 32) * 32));
 
   switch (profile) {
-    case 'quiet':
+    case 'quiet': // Energiesparend: 1 thread, 5% total PC CPU
       return {
         threads: 1,
-        hashMb: clampHash(Math.min(256, ram * 0.02)),
+        hashMb: clampHash(Math.min(64, ram * 0.008)),
+        cpuLimitPercent: 5,
       };
-    case 'balanced':
+    case 'balanced': // Ausgewogen (Standard): 1 thread, 10% total PC CPU
       return {
-        threads: Math.max(1, Math.min(cores - 1, Math.ceil(cores * 0.5))),
-        hashMb: clampHash(Math.min(1024, ram * 0.05)),
+        threads: 1,
+        hashMb: clampHash(Math.min(128, ram * 0.015)),
+        cpuLimitPercent: 10,
       };
-    case 'fast':
+    case 'fast': // Schnell: up to 2 threads, 25% total PC CPU
       return {
-        threads: Math.max(1, Math.min(cores - 1, Math.floor(cores * 0.75))),
-        hashMb: clampHash(Math.min(2048, ram * 0.1)),
+        threads: Math.max(1, Math.min(2, Math.floor(cores * 0.25) || 1)),
+        hashMb: clampHash(Math.min(256, ram * 0.025)),
+        cpuLimitPercent: 25,
       };
-    case 'max':
+    case 'max': // Maximal: explicit opt-in only!
       return {
-        threads: cores,
-        hashMb: clampHash(Math.min(4096, ram * 0.2)),
+        threads: Math.max(1, cores - (cores >= 4 ? 1 : 0)),
+        hashMb: clampHash(Math.min(1024, ram * 0.08)),
+        cpuLimitPercent: 100,
       };
     case 'custom':
     default:
       return {
-        threads: Math.max(1, Math.min(cores - 1, Math.ceil(cores * 0.5))),
-        hashMb: clampHash(Math.min(1024, ram * 0.05)),
+        threads: 1,
+        hashMb: 128,
+        cpuLimitPercent: 10,
       };
   }
+}
+
+export function getProfileEngineParams(profile: AnalysisProfile, settings?: Partial<AppSettings>): {
+  depth: number;
+  multiPv: number;
+  intensity: EngineIntensity;
+  moveTimeMs: number;
+} {
+  if (profile === 'quick') {
+    return {
+      depth: Math.max(8, Math.min(13, settings?.quickDepth ?? 10)),
+      multiPv: 1,
+      intensity: 'fast',
+      moveTimeMs: 0,
+    };
+  }
+  return {
+    depth: Math.max(12, Math.min(22, settings?.engineDepth ?? 15)),
+    multiPv: Math.max(2, Math.min(4, settings?.multiPv ?? 3)),
+    intensity: 'deep',
+    moveTimeMs: settings?.engineMoveTimeMs ?? 0,
+  };
 }
 
 export function getIntensityParams(intensity: EngineIntensity): {
@@ -76,17 +98,19 @@ export function getIntensityParams(intensity: EngineIntensity): {
 } {
   switch (intensity) {
     case 'fast':
-      return { depth: 12, moveTimeMs: 0, multiPv: 2 };
+      return { depth: 10, moveTimeMs: 0, multiPv: 1 };
     case 'deep':
-      return { depth: 18, moveTimeMs: 0, multiPv: 3 };
+      return { depth: 16, moveTimeMs: 0, multiPv: 3 };
     case 'standard':
     default:
-      return { depth: 15, moveTimeMs: 0, multiPv: 3 };
+      return { depth: 14, moveTimeMs: 0, multiPv: 2 };
   }
 }
 
 export function createDefaultSettings(): AppSettings {
-  const rec = computeRecommendedDefaults();
+  const cores = Math.max(1, os.cpus().length || 4);
+  const totalRamMb = Math.round(os.totalmem() / (1024 * 1024));
+  const preset = getResourcePreset('balanced', cores, totalRamMb);
   return {
     username: '',
     backfillLimit: 500,
@@ -95,13 +119,16 @@ export function createDefaultSettings(): AppSettings {
     autoCheckIntervalMinutes: 15,
     minimizeToTray: true,
     launchAtStartup: false,
+    enableDeepPass: true,
     engineIntensity: 'standard',
     resourceProfile: 'balanced',
-    engineThreads: rec.engineThreads,
-    engineHashMb: rec.engineHashMb,
-    engineDepth: rec.engineDepth,
-    engineMoveTimeMs: rec.engineMoveTimeMs,
-    multiPv: rec.multiPv,
+    cpuLimitPercent: preset.cpuLimitPercent, // 10%!
+    engineThreads: preset.threads, // 1 thread!
+    engineHashMb: preset.hashMb, // conservative 128 MB!
+    engineDepth: 15,
+    quickDepth: 10,
+    engineMoveTimeMs: 0,
+    multiPv: 3,
     boardTheme: 'slate',
     showCoordinates: true,
     showEvalBar: true,
@@ -125,12 +152,18 @@ export interface ArchiveCacheRow {
 export class LocalDatabase {
   public readonly dbPath: string;
   private db: DatabaseSync;
+  private openingStatsMemCache = new Map<string, OpeningStatRow[]>();
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.initSchema();
+  }
+
+  private tableHasColumn(table: string, col: string): boolean {
+    const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    return rows.some((r) => r.name === col);
   }
 
   private initSchema(): void {
@@ -167,16 +200,7 @@ export class LocalDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_games_owner_time ON games(owner_username, end_time DESC);
       CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(owner_username, is_standard_variant, analyzed, end_time DESC);
-
-      CREATE TABLE IF NOT EXISTS analyses (
-        game_id TEXT PRIMARY KEY,
-        engine_version TEXT NOT NULL,
-        intensity TEXT NOT NULL,
-        depth INTEGER NOT NULL,
-        analyzed_at INTEGER NOT NULL,
-        payload_json TEXT NOT NULL,
-        FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
-      );
+      CREATE INDEX IF NOT EXISTS idx_games_opening ON games(owner_username, eco, user_color);
 
       CREATE TABLE IF NOT EXISTS archive_cache (
         key TEXT PRIMARY KEY,
@@ -189,22 +213,11 @@ export class LocalDatabase {
         game_count INTEGER NOT NULL DEFAULT 0
       );
 
-      CREATE TABLE IF NOT EXISTS analysis_queue (
-        game_id TEXT PRIMARY KEY,
-        priority INTEGER NOT NULL DEFAULT 100,
-        status TEXT NOT NULL DEFAULT 'pending',
-        current_ply INTEGER NOT NULL DEFAULT 0,
-        total_plies INTEGER NOT NULL DEFAULT 0,
-        current_depth INTEGER NOT NULL DEFAULT 0,
-        target_depth INTEGER NOT NULL DEFAULT 14,
-        engine_version TEXT,
-        intensity TEXT NOT NULL DEFAULT 'standard',
-        error TEXT,
-        added_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+      CREATE TABLE IF NOT EXISTS opening_stats_cache (
+        cache_key TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_queue_status_prio ON analysis_queue(status, priority DESC, added_at ASC);
 
       CREATE TABLE IF NOT EXISTS trainer_cards (
         id TEXT PRIMARY KEY,
@@ -217,13 +230,193 @@ export class LocalDatabase {
         payload_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_trainer_owner ON trainer_cards(owner_username, kind, next_due_at);
     `);
 
-    // Recover any interrupted 'running' queue items from an unexpected exit / Windows restart
+    // ---- Lossless migration for `analyses` -> composite PK (game_id, profile) ----
+    const analysesExists = Boolean(
+      this.db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='analyses'`).get()
+    );
+    if (!analysesExists) {
+      this.db.exec(`
+        CREATE TABLE analyses (
+          game_id TEXT NOT NULL,
+          profile TEXT NOT NULL DEFAULT 'quick',
+          engine_version TEXT NOT NULL,
+          intensity TEXT NOT NULL,
+          depth INTEGER NOT NULL,
+          analyzed_at INTEGER NOT NULL,
+          payload_json TEXT NOT NULL,
+          PRIMARY KEY (game_id, profile),
+          FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_analyses_profile ON analyses(profile, analyzed_at DESC);
+      `);
+    } else if (!this.tableHasColumn('analyses', 'profile')) {
+      this.db.exec('BEGIN IMMEDIATE;');
+      try {
+        this.db.exec(`ALTER TABLE analyses RENAME TO analyses_legacy;`);
+        this.db.exec(`
+          CREATE TABLE analyses (
+            game_id TEXT NOT NULL,
+            profile TEXT NOT NULL DEFAULT 'quick',
+            engine_version TEXT NOT NULL,
+            intensity TEXT NOT NULL,
+            depth INTEGER NOT NULL,
+            analyzed_at INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY (game_id, profile),
+            FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+          );
+          INSERT OR IGNORE INTO analyses (game_id, profile, engine_version, intensity, depth, analyzed_at, payload_json)
+          SELECT
+            game_id,
+            CASE WHEN depth >= 14 THEN 'deep' ELSE 'quick' END,
+            engine_version, intensity, depth, analyzed_at, payload_json
+          FROM analyses_legacy;
+          DROP TABLE analyses_legacy;
+          CREATE INDEX IF NOT EXISTS idx_analyses_profile ON analyses(profile, analyzed_at DESC);
+        `);
+        this.db.exec('COMMIT;');
+      } catch (err) {
+        this.db.exec('ROLLBACK;');
+        throw err;
+      }
+    }
+
+    // ---- Lossless migration for `analysis_queue` -> add profile, phase & unique (game_id, profile) ----
+    const queueExists = Boolean(
+      this.db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='analysis_queue'`).get()
+    );
+    if (!queueExists) {
+      this.db.exec(`
+        CREATE TABLE analysis_queue (
+          game_id TEXT NOT NULL,
+          profile TEXT NOT NULL DEFAULT 'quick',
+          phase INTEGER NOT NULL DEFAULT 2,
+          priority REAL NOT NULL DEFAULT 100,
+          status TEXT NOT NULL DEFAULT 'pending',
+          current_ply INTEGER NOT NULL DEFAULT 0,
+          total_plies INTEGER NOT NULL DEFAULT 0,
+          current_depth INTEGER NOT NULL DEFAULT 0,
+          target_depth INTEGER NOT NULL DEFAULT 10,
+          engine_version TEXT,
+          intensity TEXT NOT NULL DEFAULT 'fast',
+          error TEXT,
+          added_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (game_id, profile),
+          FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_queue_status_prio ON analysis_queue(status, phase ASC, priority DESC, added_at ASC);
+      `);
+    } else if (!this.tableHasColumn('analysis_queue', 'profile')) {
+      this.db.exec('BEGIN IMMEDIATE;');
+      try {
+        this.db.exec(`ALTER TABLE analysis_queue RENAME TO analysis_queue_legacy;`);
+        this.db.exec(`
+          CREATE TABLE analysis_queue (
+            game_id TEXT NOT NULL,
+            profile TEXT NOT NULL DEFAULT 'quick',
+            phase INTEGER NOT NULL DEFAULT 2,
+            priority REAL NOT NULL DEFAULT 100,
+            status TEXT NOT NULL DEFAULT 'pending',
+            current_ply INTEGER NOT NULL DEFAULT 0,
+            total_plies INTEGER NOT NULL DEFAULT 0,
+            current_depth INTEGER NOT NULL DEFAULT 0,
+            target_depth INTEGER NOT NULL DEFAULT 10,
+            engine_version TEXT,
+            intensity TEXT NOT NULL DEFAULT 'fast',
+            error TEXT,
+            added_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (game_id, profile),
+            FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+          );
+          INSERT OR IGNORE INTO analysis_queue (
+            game_id, profile, phase, priority, status, current_ply, total_plies,
+            current_depth, target_depth, engine_version, intensity, error, added_at, updated_at
+          )
+          SELECT
+            game_id, 'quick', 2, priority,
+            CASE WHEN status = 'running' THEN 'pending' ELSE status END,
+            current_ply, total_plies, current_depth,
+            CASE WHEN target_depth > 11 THEN 10 ELSE target_depth END,
+            engine_version, 'fast', error, added_at, updated_at
+          FROM analysis_queue_legacy;
+          DROP TABLE analysis_queue_legacy;
+          CREATE INDEX IF NOT EXISTS idx_queue_status_prio ON analysis_queue(status, phase ASC, priority DESC, added_at ASC);
+        `);
+        this.db.exec('COMMIT;');
+      } catch (err) {
+        this.db.exec('ROLLBACK;');
+        throw err;
+      }
+    }
+
+    // ---- Add fast composite columns & indexes on `trainer_cards` (preserving ALL 2,340+ rows!) ----
+    if (!this.tableHasColumn('trainer_cards', 'ply')) {
+      this.db.exec(`ALTER TABLE trainer_cards ADD COLUMN ply INTEGER NOT NULL DEFAULT 0;`);
+      this.db.exec(`ALTER TABLE trainer_cards ADD COLUMN cp_loss INTEGER NOT NULL DEFAULT 0;`);
+      this.db.exec(`ALTER TABLE trainer_cards ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;`);
+      this.db.exec(`ALTER TABLE trainer_cards ADD COLUMN successes INTEGER NOT NULL DEFAULT 0;`);
+      // Backfill scalar columns from existing JSON in one fast SQL update
+      this.db.exec(`
+        UPDATE trainer_cards SET
+          ply = COALESCE(json_extract(payload_json, '$.ply'), 0),
+          cp_loss = COALESCE(json_extract(payload_json, '$.cpLoss'), 0),
+          attempts = COALESCE(json_extract(payload_json, '$.attempts'), 0),
+          successes = COALESCE(json_extract(payload_json, '$.successes'), 0);
+      `);
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_trainer_owner_due ON trainer_cards(owner_username, next_due_at, mistake_count DESC);
+      CREATE INDEX IF NOT EXISTS idx_trainer_owner_kind ON trainer_cards(owner_username, kind, mistake_count DESC, cp_loss DESC);
+      CREATE INDEX IF NOT EXISTS idx_trainer_owner_color ON trainer_cards(owner_username, user_color, kind, ply);
+      CREATE INDEX IF NOT EXISTS idx_trainer_owner_eco ON trainer_cards(owner_username, eco);
+    `);
+
+    // Add precomputed `opening_seq` column on games (fast instant opening details)
+    if (!this.tableHasColumn('games', 'opening_seq')) {
+      this.db.exec(`ALTER TABLE games ADD COLUMN opening_seq TEXT;`);
+    }
+
+    // Recover any interrupted 'running' queue items on startup
     this.db
       .prepare(`UPDATE analysis_queue SET status = 'pending', updated_at = ? WHERE status = 'running'`)
       .run(Date.now());
+
+    // One-time safe migration of old aggressive defaults (4 threads / 1024 MB / no cpuLimitPercent)
+    const rawSettings = this.db
+      .prepare(`SELECT value_json FROM kv_settings WHERE key = 'app_settings'`)
+      .get() as { value_json: string } | undefined;
+    if (rawSettings) {
+      try {
+        const parsed = JSON.parse(rawSettings.value_json) as Partial<AppSettings>;
+        if (parsed.cpuLimitPercent === undefined) {
+          const migrated: AppSettings = {
+            ...createDefaultSettings(),
+            ...parsed,
+            cpuLimitPercent: 10,
+            engineThreads: parsed.resourceProfile === 'max' ? Math.max(1, os.cpus().length - 1) : 1,
+            engineHashMb: parsed.resourceProfile === 'max' ? 512 : 128,
+            quickDepth: 10,
+            enableDeepPass: true,
+          };
+          this.saveSettings(migrated);
+        }
+      } catch {
+        // ignore corrupt row
+      }
+    }
+  }
+
+  private invalidateOpeningCaches(): void {
+    this.openingStatsMemCache.clear();
+    try {
+      this.db.prepare(`DELETE FROM opening_stats_cache`).run();
+    } catch {
+      // ignore
+    }
   }
 
   // ---- Settings ----
@@ -246,9 +439,11 @@ export class LocalDatabase {
       ...next,
       username: (next.username ?? '').trim().toLowerCase(),
       backfillLimit: Math.max(10, Math.min(2000, Math.round(next.backfillLimit || 500))),
+      cpuLimitPercent: Math.max(3, Math.min(100, Math.round(next.cpuLimitPercent || 10))),
       engineThreads: Math.max(1, Math.min(64, Math.round(next.engineThreads || 1))),
-      engineHashMb: Math.max(16, Math.min(16384, Math.round(next.engineHashMb || 256))),
-      engineDepth: Math.max(6, Math.min(26, Math.round(next.engineDepth || 14))),
+      engineHashMb: Math.max(16, Math.min(8192, Math.round(next.engineHashMb || 128))),
+      engineDepth: Math.max(8, Math.min(24, Math.round(next.engineDepth || 15))),
+      quickDepth: Math.max(7, Math.min(14, Math.round(next.quickDepth || 10))),
       engineMoveTimeMs: Math.max(0, Math.min(60000, Math.round(next.engineMoveTimeMs || 0))),
       multiPv: Math.max(1, Math.min(5, Math.round(next.multiPv || 3))),
       autoCheckIntervalMinutes: Math.max(5, Math.min(240, Math.round(next.autoCheckIntervalMinutes || 15))),
@@ -358,8 +553,8 @@ export class LocalDatabase {
     const insertStmt = this.db.prepare(`
       INSERT INTO games (
         id, owner_username, end_time, time_class, result, user_color, eco,
-        is_standard_variant, analyzed, archive_key, payload_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_standard_variant, analyzed, archive_key, opening_seq, payload_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     let inserted = 0;
@@ -369,8 +564,7 @@ export class LocalDatabase {
     this.db.exec('BEGIN IMMEDIATE;');
     try {
       for (const g of games) {
-        const exists = existsStmt.get(g.id);
-        if (exists) {
+        if (existsStmt.get(g.id)) {
           skipped++;
           continue;
         }
@@ -385,6 +579,7 @@ export class LocalDatabase {
           g.isStandardVariant ? 1 : 0,
           g.analyzed ? 1 : 0,
           g.archiveKey,
+          g.openingSeq ?? null,
           JSON.stringify(g),
           g.createdAt || Date.now()
         );
@@ -397,6 +592,7 @@ export class LocalDatabase {
       throw err;
     }
 
+    if (inserted > 0) this.invalidateOpeningCaches();
     return { inserted, skipped, insertedIds };
   }
 
@@ -432,19 +628,56 @@ export class LocalDatabase {
     }
   }
 
-  getNewestUnanalyzedGameIds(username: string, limit = 500): string[] {
+  getNewestUnanalyzedGameIds(
+    username: string,
+    limit = 500,
+    profile: AnalysisProfile = 'quick'
+  ): string[] {
     const rows = this.db
       .prepare(
-        `SELECT id FROM games
-         WHERE owner_username = ? AND is_standard_variant = 1 AND analyzed = 0
-         ORDER BY end_time DESC
+        `SELECT g.id FROM games g
+         WHERE g.owner_username = ?
+           AND g.is_standard_variant = 1
+           AND NOT EXISTS (
+             SELECT 1 FROM analyses a WHERE a.game_id = g.id AND a.profile = ?
+           )
+         ORDER BY g.end_time DESC
+         LIMIT ?`
+      )
+      .all(username.trim().toLowerCase(), profile, Math.max(1, limit)) as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * Select promising candidates for Phase 3 (deep analysis):
+   * games that already have a quick analysis, lack a deep analysis, and either are recent
+   * or had notable swings/mistakes/blunders.
+   */
+  getDeepPassCandidates(username: string, limit = 50): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT g.id FROM games g
+         WHERE g.owner_username = ?
+           AND g.is_standard_variant = 1
+           AND EXISTS (SELECT 1 FROM analyses aq WHERE aq.game_id = g.id AND aq.profile = 'quick')
+           AND NOT EXISTS (SELECT 1 FROM analyses ad WHERE ad.game_id = g.id AND ad.profile = 'deep')
+         ORDER BY
+           (COALESCE(json_extract(g.payload_json, '$.blunderCount'), 0) * 3 +
+            COALESCE(json_extract(g.payload_json, '$.mistakeCount'), 0) * 2) DESC,
+           g.end_time DESC
          LIMIT ?`
       )
       .all(username.trim().toLowerCase(), Math.max(1, limit)) as Array<{ id: string }>;
     return rows.map((r) => r.id);
   }
 
-  getGameCounts(username: string): { imported: number; analyzed: number; standard: number } {
+  getGameCounts(username: string): {
+    imported: number;
+    analyzed: number;
+    standard: number;
+    quickDone: number;
+    deepDone: number;
+  } {
     const lower = username.trim().toLowerCase();
     const row = this.db
       .prepare(
@@ -455,26 +688,60 @@ export class LocalDatabase {
          FROM games WHERE owner_username = ?`
       )
       .get(lower) as { imported: number; standard: number | null; analyzed: number | null };
+
+    const quickRow = this.db
+      .prepare(
+        `SELECT COUNT(*) as c FROM analyses a
+         JOIN games g ON g.id = a.game_id
+         WHERE g.owner_username = ? AND a.profile = 'quick'`
+      )
+      .get(lower) as { c: number };
+    const deepRow = this.db
+      .prepare(
+        `SELECT COUNT(*) as c FROM analyses a
+         JOIN games g ON g.id = a.game_id
+         WHERE g.owner_username = ? AND a.profile = 'deep'`
+      )
+      .get(lower) as { c: number };
+
     return {
       imported: Number(row?.imported ?? 0),
       standard: Number(row?.standard ?? 0),
       analyzed: Number(row?.analyzed ?? 0),
+      quickDone: Number(quickRow?.c ?? 0),
+      deepDone: Number(deepRow?.c ?? 0),
     };
+  }
+
+  updateGameOpeningSeq(gameId: string, openingSeq: string): void {
+    this.db.prepare(`UPDATE games SET opening_seq = ? WHERE id = ?`).run(openingSeq, gameId);
   }
 
   deleteGame(id: string): void {
     this.db.prepare(`DELETE FROM games WHERE id = ?`).run(id);
+    this.invalidateOpeningCaches();
   }
 
-  // ---- Analyses ----
+  // ---- Analyses (profile-aware: 'quick' | 'deep') ----
+  hasCompletedAnalysis(gameId: string, profile: AnalysisProfile): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 FROM analyses WHERE game_id = ? AND profile = ?`)
+      .get(gameId, profile);
+    return Boolean(row);
+  }
+
   saveAnalysis(analysis: StoredAnalysis): void {
+    const profile: AnalysisProfile =
+      analysis.profile ?? (analysis.depth >= 14 ? 'deep' : 'quick');
+    const normalizedAnalysis: StoredAnalysis = { ...analysis, profile };
+
     this.db.exec('BEGIN IMMEDIATE;');
     try {
       this.db
         .prepare(
-          `INSERT INTO analyses (game_id, engine_version, intensity, depth, analyzed_at, payload_json)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(game_id) DO UPDATE SET
+          `INSERT INTO analyses (game_id, profile, engine_version, intensity, depth, analyzed_at, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(game_id, profile) DO UPDATE SET
              engine_version = excluded.engine_version,
              intensity = excluded.intensity,
              depth = excluded.depth,
@@ -482,47 +749,78 @@ export class LocalDatabase {
              payload_json = excluded.payload_json`
         )
         .run(
-          analysis.gameId,
-          analysis.engineVersion,
-          analysis.intensity,
-          analysis.depth,
-          analysis.analyzedAt,
-          JSON.stringify(analysis)
+          normalizedAnalysis.gameId,
+          profile,
+          normalizedAnalysis.engineVersion,
+          normalizedAnalysis.intensity,
+          normalizedAnalysis.depth,
+          normalizedAnalysis.analyzedAt,
+          JSON.stringify(normalizedAnalysis)
         );
 
-      const game = this.getGameById(analysis.gameId);
+      const hasQuick = this.hasCompletedAnalysis(normalizedAnalysis.gameId, 'quick');
+      const hasDeep = this.hasCompletedAnalysis(normalizedAnalysis.gameId, 'deep');
+
+      const game = this.getGameById(normalizedAnalysis.gameId);
       if (game) {
+        // Keep game's summary metrics tied to the HIGHEST quality analysis available (deep beats quick!)
+        const isBestQuality = profile === 'deep' || !hasDeep;
         const updated: StoredGame = {
           ...game,
           analyzed: true,
-          analysisSource: analysis.source,
-          analysisEngineVersion: analysis.engineVersion,
-          analysisDepth: analysis.depth,
-          analysisIntensity: analysis.intensity,
-          accuracyEstimateUser: analysis.userSummary.accuracyEstimate,
-          acplUser: analysis.userSummary.acpl,
-          brilliantCount: analysis.userSummary.brilliant,
-          bestCount: analysis.userSummary.best,
-          goodCount: analysis.userSummary.good,
-          okCount: analysis.userSummary.ok,
-          inaccuracyCount: analysis.userSummary.inaccuracy,
-          mistakeCount: analysis.userSummary.mistake,
-          blunderCount: analysis.userSummary.blunder,
+          hasQuickAnalysis: hasQuick || profile === 'quick',
+          hasDeepAnalysis: hasDeep || profile === 'deep',
+          ...(isBestQuality
+            ? {
+                analysisProfile: profile,
+                analysisSource: normalizedAnalysis.source,
+                analysisEngineVersion: normalizedAnalysis.engineVersion,
+                analysisDepth: normalizedAnalysis.depth,
+                analysisIntensity: normalizedAnalysis.intensity,
+                accuracyEstimateUser: normalizedAnalysis.userSummary.accuracyEstimate,
+                acplUser: normalizedAnalysis.userSummary.acpl,
+                brilliantCount: normalizedAnalysis.userSummary.brilliant,
+                bestCount: normalizedAnalysis.userSummary.best,
+                goodCount: normalizedAnalysis.userSummary.good,
+                okCount: normalizedAnalysis.userSummary.ok,
+                inaccuracyCount: normalizedAnalysis.userSummary.inaccuracy,
+                mistakeCount: normalizedAnalysis.userSummary.mistake,
+                blunderCount: normalizedAnalysis.userSummary.blunder,
+              }
+            : {}),
         };
         this.db
           .prepare(`UPDATE games SET analyzed = 1, payload_json = ? WHERE id = ?`)
-          .run(JSON.stringify(updated), analysis.gameId);
+          .run(JSON.stringify(updated), normalizedAnalysis.gameId);
       }
       this.db.exec('COMMIT;');
     } catch (err) {
       this.db.exec('ROLLBACK;');
       throw err;
     }
+    this.invalidateOpeningCaches();
   }
 
-  getAnalysisByGameId(gameId: string): StoredAnalysis | null {
+  getAnalysisByGameId(gameId: string, preferredProfile?: AnalysisProfile): StoredAnalysis | null {
+    if (preferredProfile) {
+      const exact = this.db
+        .prepare(`SELECT payload_json FROM analyses WHERE game_id = ? AND profile = ?`)
+        .get(gameId, preferredProfile) as { payload_json: string } | undefined;
+      if (exact) {
+        try {
+          return JSON.parse(exact.payload_json) as StoredAnalysis;
+        } catch {
+          return null;
+        }
+      }
+    }
+    // Prefer 'deep' over 'quick' when no specific profile is requested
     const row = this.db
-      .prepare(`SELECT payload_json FROM analyses WHERE game_id = ?`)
+      .prepare(
+        `SELECT payload_json FROM analyses WHERE game_id = ?
+         ORDER BY CASE profile WHEN 'deep' THEN 0 ELSE 1 END, analyzed_at DESC
+         LIMIT 1`
+      )
       .get(gameId) as { payload_json: string } | undefined;
     if (!row) return null;
     try {
@@ -532,9 +830,18 @@ export class LocalDatabase {
     }
   }
 
+  /**
+   * Returns latest best analysis per game (never duplicates a game across quick & deep!).
+   */
   getAnalyses(): StoredAnalysis[] {
     const rows = this.db
-      .prepare(`SELECT payload_json FROM analyses ORDER BY analyzed_at DESC`)
+      .prepare(
+        `SELECT a.payload_json FROM analyses a
+         WHERE a.profile = 'deep' OR NOT EXISTS (
+           SELECT 1 FROM analyses d WHERE d.game_id = a.game_id AND d.profile = 'deep'
+         )
+         ORDER BY a.analyzed_at DESC`
+      )
       .all() as Array<{ payload_json: string }>;
     const out: StoredAnalysis[] = [];
     for (const r of rows) {
@@ -547,27 +854,44 @@ export class LocalDatabase {
     return out;
   }
 
-  // ---- Persistent Queue ----
+  // ---- Persistent Deduplicated 3-Phase Queue ----
   enqueueGames(
     gameIds: string[],
-    opts: { priority?: number; intensity?: EngineIntensity; targetDepth?: number; forceRequeue?: boolean } = {}
+    opts: {
+      profile?: AnalysisProfile;
+      phase?: 1 | 2 | 3;
+      priority?: number;
+      intensity?: EngineIntensity;
+      targetDepth?: number;
+      forceRequeue?: boolean;
+    } = {}
   ): number {
     if (gameIds.length === 0) return 0;
     const now = Date.now();
-    const intensity = opts.intensity ?? 'standard';
-    const targetDepth = opts.targetDepth ?? 14;
-    const basePriority = opts.priority ?? 100;
+    const profile: AnalysisProfile = opts.profile ?? 'quick';
+    const phase: 1 | 2 | 3 = opts.phase ?? (profile === 'deep' ? 3 : 2);
+    const intensity: EngineIntensity = opts.intensity ?? (profile === 'deep' ? 'deep' : 'fast');
+    const targetDepth = opts.targetDepth ?? (profile === 'deep' ? 15 : 10);
+    const basePriority = opts.priority ?? (phase === 1 ? 1000 : phase === 2 ? 200 : 50);
 
-    const getGameStmt = this.db.prepare(`SELECT payload_json, end_time, analyzed, is_standard_variant FROM games WHERE id = ?`);
-    const getQueueStmt = this.db.prepare(`SELECT status, priority FROM analysis_queue WHERE game_id = ?`);
+    const getGameStmt = this.db.prepare(
+      `SELECT payload_json, is_standard_variant FROM games WHERE id = ?`
+    );
+    const hasAnalysisStmt = this.db.prepare(
+      `SELECT 1 FROM analyses WHERE game_id = ? AND profile = ?`
+    );
+    const getQueueStmt = this.db.prepare(
+      `SELECT status FROM analysis_queue WHERE game_id = ? AND profile = ?`
+    );
     const upsertStmt = this.db.prepare(`
       INSERT INTO analysis_queue (
-        game_id, priority, status, current_ply, total_plies, current_depth, target_depth,
-        engine_version, intensity, error, added_at, updated_at
-      ) VALUES (?, ?, 'pending', 0, ?, 0, ?, NULL, ?, NULL, ?, ?)
-      ON CONFLICT(game_id) DO UPDATE SET
+        game_id, profile, phase, priority, status, current_ply, total_plies,
+        current_depth, target_depth, engine_version, intensity, error, added_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, ?, NULL, ?, NULL, ?, ?)
+      ON CONFLICT(game_id, profile) DO UPDATE SET
+        phase = MIN(analysis_queue.phase, excluded.phase),
         priority = MAX(analysis_queue.priority, excluded.priority),
-        status = CASE WHEN excluded.status = 'pending' THEN 'pending' ELSE analysis_queue.status END,
+        status = 'pending',
         intensity = excluded.intensity,
         target_depth = excluded.target_depth,
         error = NULL,
@@ -579,17 +903,22 @@ export class LocalDatabase {
     try {
       for (let i = 0; i < gameIds.length; i++) {
         const id = gameIds[i];
+        // Rule 1: Does game exist and support standard/chess960 analysis?
         const gRow = getGameStmt.get(id) as
-          | { payload_json: string; end_time: number; analyzed: number; is_standard_variant: number }
+          | { payload_json: string; is_standard_variant: number }
           | undefined;
         if (!gRow || gRow.is_standard_variant !== 1) continue;
-        if (gRow.analyzed === 1 && !opts.forceRequeue) continue;
 
-        const qRow = getQueueStmt.get(id) as { status: string; priority: number } | undefined;
-        if (qRow && (qRow.status === 'pending' || qRow.status === 'running') && !opts.forceRequeue) {
-          continue;
+        // Rule 2 & 3: Already has completed analysis for THIS profile?
+        if (!opts.forceRequeue && hasAnalysisStmt.get(id, profile)) continue;
+
+        // Rule 4 & 5: Already pending or running in queue for THIS profile?
+        const qRow = getQueueStmt.get(id, profile) as { status: string } | undefined;
+        if (qRow && !opts.forceRequeue) {
+          if (qRow.status === 'pending' || qRow.status === 'running' || qRow.status === 'done') {
+            continue;
+          }
         }
-        if (qRow && qRow.status === 'done' && !opts.forceRequeue) continue;
 
         let totalPlies = 0;
         try {
@@ -599,9 +928,8 @@ export class LocalDatabase {
           totalPlies = 0;
         }
 
-        // Preserve newest-first order by offsetting priority with end_time scaled rank or index
-        const prio = basePriority - i * 0.001;
-        upsertStmt.run(id, Math.round(prio * 1000) / 1000, totalPlies, targetDepth, intensity, now, now);
+        const prio = Math.round((basePriority - i * 0.001) * 1000) / 1000;
+        upsertStmt.run(id, profile, phase, prio, totalPlies, targetDepth, intensity, now, now);
         added++;
       }
       this.db.exec('COMMIT;');
@@ -619,7 +947,7 @@ export class LocalDatabase {
          FROM analysis_queue q
          JOIN games g ON g.id = q.game_id
          WHERE q.status = 'pending'
-         ORDER BY q.priority DESC, g.end_time DESC
+         ORDER BY q.phase ASC, q.priority DESC, g.end_time DESC
          LIMIT 1`
       )
       .get() as Record<string, any> | undefined;
@@ -627,7 +955,7 @@ export class LocalDatabase {
     return this.mapQueueRow(row);
   }
 
-  getQueueEntries(limit = 300): QueueEntry[] {
+  getQueueEntries(limit = 40, offset = 0): QueueEntry[] {
     const rows = this.db
       .prepare(
         `SELECT q.*, g.end_time, g.payload_json
@@ -635,11 +963,12 @@ export class LocalDatabase {
          JOIN games g ON g.id = q.game_id
          ORDER BY
            CASE q.status WHEN 'running' THEN 0 WHEN 'pending' THEN 1 WHEN 'paused' THEN 2 WHEN 'error' THEN 3 WHEN 'cancelled' THEN 4 ELSE 5 END,
+           q.phase ASC,
            q.priority DESC,
            g.end_time DESC
-         LIMIT ?`
+         LIMIT ? OFFSET ?`
       )
-      .all(limit) as Array<Record<string, any>>;
+      .all(Math.max(1, Math.min(200, limit)), Math.max(0, offset)) as Array<Record<string, any>>;
     return rows.map((r) => this.mapQueueRow(r));
   }
 
@@ -649,6 +978,7 @@ export class LocalDatabase {
     let userColor: QueueEntry['userColor'];
     let timeClass: QueueEntry['timeClass'];
     let moveCount: number | undefined;
+    let rules: string | undefined;
     try {
       const g = JSON.parse(row.payload_json) as StoredGame;
       opponentName = g.opponentName;
@@ -656,11 +986,14 @@ export class LocalDatabase {
       userColor = g.userColor;
       timeClass = g.timeClass;
       moveCount = g.moveCount;
+      rules = g.rules;
     } catch {
       // ignore
     }
     return {
       gameId: row.game_id,
+      profile: (row.profile as AnalysisProfile) ?? 'quick',
+      phase: (Number(row.phase) as 1 | 2 | 3) || 2,
       priority: Number(row.priority),
       status: row.status,
       currentPly: Number(row.current_ply),
@@ -677,11 +1010,13 @@ export class LocalDatabase {
       userColor,
       timeClass,
       moveCount,
+      rules,
     };
   }
 
   updateQueueItem(
     gameId: string,
+    profile: AnalysisProfile,
     patch: Partial<{
       status: QueueEntry['status'];
       currentPly: number;
@@ -691,56 +1026,50 @@ export class LocalDatabase {
       engineVersion: string | null;
       error: string | null;
       priority: number;
+      phase: 1 | 2 | 3;
     }>
   ): void {
     const sets: string[] = ['updated_at = ?'];
     const params: any[] = [Date.now()];
-    if (patch.status !== undefined) {
-      sets.push('status = ?');
-      params.push(patch.status);
-    }
-    if (patch.currentPly !== undefined) {
-      sets.push('current_ply = ?');
-      params.push(patch.currentPly);
-    }
-    if (patch.totalPlies !== undefined) {
-      sets.push('total_plies = ?');
-      params.push(patch.totalPlies);
-    }
-    if (patch.currentDepth !== undefined) {
-      sets.push('current_depth = ?');
-      params.push(patch.currentDepth);
-    }
-    if (patch.targetDepth !== undefined) {
-      sets.push('target_depth = ?');
-      params.push(patch.targetDepth);
-    }
-    if (patch.engineVersion !== undefined) {
-      sets.push('engine_version = ?');
-      params.push(patch.engineVersion);
-    }
-    if (patch.error !== undefined) {
-      sets.push('error = ?');
-      params.push(patch.error);
-    }
-    if (patch.priority !== undefined) {
-      sets.push('priority = ?');
-      params.push(patch.priority);
-    }
-    params.push(gameId);
-    this.db.prepare(`UPDATE analysis_queue SET ${sets.join(', ')} WHERE game_id = ?`).run(...params);
+    if (patch.status !== undefined) { sets.push('status = ?'); params.push(patch.status); }
+    if (patch.currentPly !== undefined) { sets.push('current_ply = ?'); params.push(patch.currentPly); }
+    if (patch.totalPlies !== undefined) { sets.push('total_plies = ?'); params.push(patch.totalPlies); }
+    if (patch.currentDepth !== undefined) { sets.push('current_depth = ?'); params.push(patch.currentDepth); }
+    if (patch.targetDepth !== undefined) { sets.push('target_depth = ?'); params.push(patch.targetDepth); }
+    if (patch.engineVersion !== undefined) { sets.push('engine_version = ?'); params.push(patch.engineVersion); }
+    if (patch.error !== undefined) { sets.push('error = ?'); params.push(patch.error); }
+    if (patch.priority !== undefined) { sets.push('priority = ?'); params.push(patch.priority); }
+    if (patch.phase !== undefined) { sets.push('phase = ?'); params.push(patch.phase); }
+    params.push(gameId, profile);
+    this.db
+      .prepare(`UPDATE analysis_queue SET ${sets.join(', ')} WHERE game_id = ? AND profile = ?`)
+      .run(...params);
   }
 
-  getQueueCounts(): { pending: number; running: number; done: number; error: number } {
+  getQueueCounts(): {
+    pending: number;
+    pendingQuick: number;
+    pendingDeep: number;
+    running: number;
+    done: number;
+    error: number;
+  } {
     const rows = this.db
-      .prepare(`SELECT status, COUNT(*) as cnt FROM analysis_queue GROUP BY status`)
-      .all() as Array<{ status: string; cnt: number }>;
-    const res = { pending: 0, running: 0, done: 0, error: 0 };
+      .prepare(`SELECT status, profile, COUNT(*) as cnt FROM analysis_queue GROUP BY status, profile`)
+      .all() as Array<{ status: string; profile: string; cnt: number }>;
+    const res = { pending: 0, pendingQuick: 0, pendingDeep: 0, running: 0, done: 0, error: 0 };
     for (const r of rows) {
-      if (r.status === 'pending' || r.status === 'paused') res.pending += Number(r.cnt);
-      else if (r.status === 'running') res.running += Number(r.cnt);
-      else if (r.status === 'done') res.done += Number(r.cnt);
-      else if (r.status === 'error') res.error += Number(r.cnt);
+      const c = Number(r.cnt);
+      if (r.status === 'pending' || r.status === 'paused' || r.status === 'running') {
+        res.pending += c;
+        if (r.profile === 'deep') res.pendingDeep += c;
+        else res.pendingQuick += c;
+        if (r.status === 'running') res.running += c;
+      } else if (r.status === 'done') {
+        res.done += c;
+      } else if (r.status === 'error') {
+        res.error += c;
+      }
     }
     return res;
   }
@@ -749,12 +1078,274 @@ export class LocalDatabase {
     this.db.prepare(`DELETE FROM analysis_queue`).run();
   }
 
-  // ---- Trainer Cards ----
+  // ---- Cached Opening Stats & Instant Opening Details ----
+  getOpeningStatsCached(username: string, colorFilter: PlayerColor | 'both' = 'both'): OpeningStatRow[] {
+    const lower = username.trim().toLowerCase();
+    const cacheKey = `${lower}|${colorFilter}`;
+    const mem = this.openingStatsMemCache.get(cacheKey);
+    if (mem) return mem;
+
+    const row = this.db
+      .prepare(`SELECT payload_json FROM opening_stats_cache WHERE cache_key = ?`)
+      .get(cacheKey) as { payload_json: string } | undefined;
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.payload_json) as OpeningStatRow[];
+        this.openingStatsMemCache.set(cacheKey, parsed);
+        return parsed;
+      } catch {
+        // recompute below
+      }
+    }
+
+    const games = this.getGames(lower);
+    const analyses = this.getAnalyses();
+    const aMap = new Map(analyses.map((a) => [a.gameId, a]));
+    const computed = computeOpeningStats(games, aMap, colorFilter, 5);
+    this.openingStatsMemCache.set(cacheKey, computed);
+    this.db
+      .prepare(
+        `INSERT INTO opening_stats_cache (cache_key, payload_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
+      )
+      .run(cacheKey, JSON.stringify(computed), Date.now());
+    return computed;
+  }
+
+  /**
+   * Instant opening detail lookup using precomputed `opening_seq` + indexed SQLite query.
+   * Zero full-game PGN re-parsing during UI click!
+   */
+  getOpeningDetail(
+    username: string,
+    eco: string,
+    openingName: string,
+    colorFilter: PlayerColor | 'both' = 'both'
+  ): OpeningDetailSummary {
+    const lower = username.trim().toLowerCase();
+    const colorClause = colorFilter === 'both' ? '' : 'AND g.user_color = ?';
+    const params: any[] = [lower, eco];
+    if (colorFilter !== 'both') params.push(colorFilter);
+
+    const rows = this.db
+      .prepare(
+        `SELECT g.id, g.opening_seq, g.payload_json,
+                (SELECT a.payload_json FROM analyses a WHERE a.game_id = g.id ORDER BY CASE a.profile WHEN 'deep' THEN 0 ELSE 1 END LIMIT 1) as analysis_json
+         FROM games g
+         WHERE g.owner_username = ? AND g.is_standard_variant = 1 AND g.eco = ? ${colorClause}
+         ORDER BY g.end_time DESC`
+      )
+      .all(...params) as Array<{
+      id: string;
+      opening_seq: string | null;
+      payload_json: string;
+      analysis_json: string | null;
+    }>;
+
+    let gamesCount = 0;
+    let wins = 0;
+    let draws = 0;
+    let losses = 0;
+    let ratingSum = 0;
+    let ratingCnt = 0;
+    let analyzedGames = 0;
+    let openingMistakes = 0;
+    let openingBlunders = 0;
+    const seqCounts = new Map<string, number>();
+    const goodGames: OpeningDetailSummary['goodGames'] = [];
+    const recentGames: OpeningDetailSummary['recentGames'] = [];
+
+    for (const r of rows) {
+      let g: StoredGame;
+      try {
+        g = JSON.parse(r.payload_json) as StoredGame;
+      } catch {
+        continue;
+      }
+      if ((g.openingName || 'Unbekannte Eröffnung') !== openingName) continue;
+      gamesCount++;
+      if (g.result === 'win') {
+        wins++;
+        if (goodGames.length < 4) {
+          goodGames.push({ id: g.id, opponentName: g.opponentName, dateIso: g.dateIso, result: g.result });
+        }
+      } else if (g.result === 'draw') {
+        draws++;
+      } else {
+        losses++;
+      }
+      if (recentGames.length < 4) {
+        recentGames.push({ id: g.id, opponentName: g.opponentName, dateIso: g.dateIso, result: g.result });
+      }
+      if (typeof g.userRating === 'number' && g.userRating > 0) {
+        ratingSum += g.userRating;
+        ratingCnt++;
+      }
+
+      // Use precomputed sequence (or lightweight regex fallback without chess.js!)
+      const seq = r.opening_seq || g.openingSeq || extractFastOpeningMoves(g.pgn);
+      if (seq) {
+        seqCounts.set(seq, (seqCounts.get(seq) ?? 0) + 1);
+      }
+
+      if (r.analysis_json) {
+        try {
+          const an = JSON.parse(r.analysis_json) as StoredAnalysis;
+          analyzedGames++;
+          openingMistakes += an.phaseStatsUser.opening.mistakes;
+          openingBlunders += an.phaseStatsUser.opening.blunders;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const topSequences = Array.from(seqCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([sequence, count]) => ({ sequence, count }));
+
+    return {
+      eco,
+      openingName,
+      gamesCount,
+      wins,
+      draws,
+      losses,
+      scoreRate: gamesCount > 0 ? Math.round(((wins + draws * 0.5) / gamesCount) * 1000) / 10 : 0,
+      avgUserRating: ratingCnt > 0 ? Math.round(ratingSum / ratingCnt) : null,
+      analyzedGames,
+      openingMistakes,
+      openingBlunders,
+      topSequences,
+      goodGames,
+      recentGames,
+    };
+  }
+
+  // ---- Paginated & Indexed Trainer Cards (ZERO full-table load!) ----
+  getTrainerStats(username: string, nowTs = Date.now()): TrainerStatsSummary {
+    const lower = username.trim().toLowerCase();
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) as total,
+           SUM(CASE WHEN next_due_at <= ? THEN 1 ELSE 0 END) as due,
+           SUM(CASE WHEN kind IN ('mistake_tactic', 'defense') THEN 1 ELSE 0 END) as mistakes,
+           SUM(CASE WHEN kind = 'opening' THEN 1 ELSE 0 END) as openings,
+           SUM(CASE WHEN kind = 'endgame' THEN 1 ELSE 0 END) as endgames,
+           SUM(COALESCE(attempts, 0)) as total_attempts,
+           SUM(COALESCE(successes, 0)) as total_successes
+         FROM trainer_cards WHERE owner_username = ?`
+      )
+      .get(nowTs, lower) as Record<string, number | null>;
+
+    const totalAttempts = Number(row?.total_attempts ?? 0);
+    const totalSuccesses = Number(row?.total_successes ?? 0);
+    return {
+      total: Number(row?.total ?? 0),
+      due: Number(row?.due ?? 0),
+      mistakes: Number(row?.mistakes ?? 0),
+      openings: Number(row?.openings ?? 0),
+      endgames: Number(row?.endgames ?? 0),
+      totalAttempts,
+      totalSuccesses,
+      hitRate: totalAttempts > 0 ? Math.round((totalSuccesses / totalAttempts) * 100) : 0,
+    };
+  }
+
+  getTrainerCardsPage(
+    username: string,
+    opts: {
+      mode: 'all' | 'mistakes' | 'opening' | 'endgame';
+      difficulty: 'beginner' | 'intermediate' | 'advanced';
+      colorFilter: PlayerColor | 'both';
+      offset?: number;
+      limit?: number;
+      nowTs?: number;
+    }
+  ): TrainerPageResult {
+    const lower = username.trim().toLowerCase();
+    const nowTs = opts.nowTs ?? Date.now();
+    const limit = Math.max(1, Math.min(50, opts.limit ?? 20));
+    const offset = Math.max(0, opts.offset ?? 0);
+
+    const whereParts: string[] = ['owner_username = ?'];
+    const params: any[] = [lower];
+
+    if (opts.colorFilter !== 'both') {
+      whereParts.push('user_color = ?');
+      params.push(opts.colorFilter);
+    }
+
+    if (opts.mode === 'opening') {
+      whereParts.push(`kind = 'opening'`);
+    } else if (opts.mode === 'mistakes') {
+      whereParts.push(`(kind IN ('mistake_tactic', 'defense') OR mistake_count > 0)`);
+    } else if (opts.mode === 'endgame') {
+      whereParts.push(`kind = 'endgame'`);
+    }
+
+    const diffClause =
+      opts.difficulty === 'beginner'
+        ? `(ply <= 8 OR mistake_count > 0)`
+        : opts.difficulty === 'intermediate'
+        ? `(ply >= 3 OR kind != 'opening')`
+        : `(ply >= 5 OR mistake_count > 0 OR kind != 'opening')`;
+
+    const whereWithDiff = `${whereParts.join(' AND ')} AND ${diffClause}`;
+    let countRow = this.db
+      .prepare(`SELECT COUNT(*) as c FROM trainer_cards WHERE ${whereWithDiff}`)
+      .get(...params) as { c: number };
+    let activeWhere = whereWithDiff;
+
+    if (Number(countRow.c) === 0) {
+      // Fallback to broader pool without difficulty restriction if empty
+      activeWhere = whereParts.join(' AND ');
+      countRow = this.db
+        .prepare(`SELECT COUNT(*) as c FROM trainer_cards WHERE ${activeWhere}`)
+        .get(...params) as { c: number };
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json FROM trainer_cards
+         WHERE ${activeWhere}
+         ORDER BY
+           CASE WHEN next_due_at <= ? THEN 0 ELSE 1 END,
+           mistake_count DESC,
+           cp_loss DESC,
+           next_due_at ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, nowTs, limit, offset) as Array<{ payload_json: string }>;
+
+    const cards: TrainerCard[] = [];
+    for (const r of rows) {
+      try {
+        cards.push(JSON.parse(r.payload_json) as TrainerCard);
+      } catch {
+        // skip corrupted single card without crashing training!
+      }
+    }
+
+    return {
+      cards,
+      totalMatching: Number(countRow.c),
+      offset,
+      limit,
+      stats: this.getTrainerStats(lower, nowTs),
+    };
+  }
+
   replaceTrainerCards(ownerUsername: string, cards: TrainerCard[]): void {
     const lower = ownerUsername.trim().toLowerCase();
     const stmt = this.db.prepare(`
-      INSERT INTO trainer_cards (id, owner_username, kind, eco, user_color, next_due_at, mistake_count, payload_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO trainer_cards (
+        id, owner_username, kind, eco, user_color, next_due_at, mistake_count,
+        ply, cp_loss, attempts, successes, payload_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.db.exec('BEGIN IMMEDIATE;');
     try {
@@ -768,6 +1359,10 @@ export class LocalDatabase {
           c.userColor,
           c.nextDueAt,
           c.mistakeCount,
+          c.ply,
+          c.cpLoss ?? 0,
+          c.attempts ?? 0,
+          c.successes ?? 0,
           JSON.stringify(c),
           c.updatedAt || Date.now()
         );
@@ -782,11 +1377,15 @@ export class LocalDatabase {
   saveTrainerCard(card: TrainerCard): void {
     this.db
       .prepare(
-        `INSERT INTO trainer_cards (id, owner_username, kind, eco, user_color, next_due_at, mistake_count, payload_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO trainer_cards (
+          id, owner_username, kind, eco, user_color, next_due_at, mistake_count,
+          ply, cp_loss, attempts, successes, payload_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            next_due_at = excluded.next_due_at,
            mistake_count = excluded.mistake_count,
+           attempts = excluded.attempts,
+           successes = excluded.successes,
            payload_json = excluded.payload_json,
            updated_at = excluded.updated_at`
       )
@@ -798,15 +1397,22 @@ export class LocalDatabase {
         card.userColor,
         card.nextDueAt,
         card.mistakeCount,
+        card.ply,
+        card.cpLoss ?? 0,
+        card.attempts ?? 0,
+        card.successes ?? 0,
         JSON.stringify(card),
         Date.now()
       );
   }
 
-  getTrainerCards(ownerUsername: string): TrainerCard[] {
+  getTrainerCards(ownerUsername: string, limit = 5000): TrainerCard[] {
     const rows = this.db
-      .prepare(`SELECT payload_json FROM trainer_cards WHERE owner_username = ? ORDER BY mistake_count DESC, next_due_at ASC`)
-      .all(ownerUsername.trim().toLowerCase()) as Array<{ payload_json: string }>;
+      .prepare(
+        `SELECT payload_json FROM trainer_cards WHERE owner_username = ?
+         ORDER BY mistake_count DESC, next_due_at ASC LIMIT ?`
+      )
+      .all(ownerUsername.trim().toLowerCase(), limit) as Array<{ payload_json: string }>;
     const out: TrainerCard[] = [];
     for (const r of rows) {
       try {
@@ -816,6 +1422,17 @@ export class LocalDatabase {
       }
     }
     return out;
+  }
+
+  saveTrainingDiagnostics(username: string, diagnostics: TrainingDiagnostics): void {
+    this.setKv(`training_diag_${username.trim().toLowerCase()}`, {
+      ...diagnostics,
+      computedAt: Date.now(),
+    });
+  }
+
+  getTrainingDiagnosticsCached(username: string): TrainingDiagnostics | null {
+    return this.getKv<TrainingDiagnostics>(`training_diag_${username.trim().toLowerCase()}`);
   }
 
   // ---- Maintenance & Backups ----
@@ -828,6 +1445,7 @@ export class LocalDatabase {
           DELETE FROM analyses;
           DELETE FROM trainer_cards;
           DELETE FROM archive_cache;
+          DELETE FROM opening_stats_cache;
           DELETE FROM games;
           DELETE FROM profiles;
         `);
@@ -837,16 +1455,17 @@ export class LocalDatabase {
         this.db.prepare(`DELETE FROM profiles WHERE username = ?`).run(lower);
         this.db.prepare(`DELETE FROM archive_cache WHERE username = ?`).run(lower);
         this.db.prepare(`DELETE FROM trainer_cards WHERE owner_username = ?`).run(lower);
+        this.db.prepare(`DELETE FROM kv_settings WHERE key = ?`).run(`training_diag_${lower}`);
       }
       this.db.exec('COMMIT;');
     } catch (err) {
       this.db.exec('ROLLBACK;');
       throw err;
     }
+    this.invalidateOpeningCaches();
   }
 
   createBackupCopy(destFilePath: string): void {
-    // Checkpoint WAL first so the copy is fully consistent
     this.db.exec('PRAGMA wal_checkpoint(FULL);');
     fs.copyFileSync(this.dbPath, destFilePath);
   }
@@ -858,4 +1477,25 @@ export class LocalDatabase {
       // ignore
     }
   }
+}
+
+/**
+ * Ultra-fast regex extraction of the first 6 SAN moves directly from PGN movetext
+ * (avoids instantiating chess.js just to read opening sequences).
+ */
+function extractFastOpeningMoves(pgn?: string): string {
+  if (!pgn) return '';
+  const body = pgn
+    .replace(/^\s*\[[^\]]*\]\s*$/gm, ' ')
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/\([^()]*\)/g, ' ')
+    .trim();
+  const tokens = body.split(/\s+/);
+  const moves: string[] = [];
+  for (const t of tokens) {
+    if (!t || /^\d+\.+$/.test(t) || /^\$\d+$/.test(t) || /^(1-0|0-1|1\/2-1\/2|\*)$/.test(t)) continue;
+    moves.push(t);
+    if (moves.length >= 6) break;
+  }
+  return moves.join(' ');
 }

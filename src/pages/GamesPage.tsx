@@ -29,7 +29,7 @@ export const GamesPage: React.FC = () => {
   const [resultFilter, setResultFilter] = useState<'all' | GameResult>('all');
   const [colorFilter, setColorFilter] = useState<'all' | PlayerColor>('all');
   const [analyzedFilter, setAnalyzedFilter] = useState<'all' | 'yes' | 'no' | 'brilliant'>('all');
-  const [includeVariants, setIncludeVariants] = useState(false);
+  const [includeVariants, setIncludeVariants] = useState(true);
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'rating_desc' | 'moves_desc'>('date_desc');
   const [page, setPage] = useState(1);
 
@@ -245,8 +245,17 @@ export const GamesPage: React.FC = () => {
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-1">
                       {g.analyzed ? (
-                        <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                          Stockfish lokal · {g.accuracyEstimateUser?.toFixed(1)}%
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            g.hasDeepAnalysis || g.analysisProfile === 'deep'
+                              ? 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                          }`}
+                        >
+                          {g.hasDeepAnalysis || g.analysisProfile === 'deep'
+                            ? 'Vertiefend'
+                            : 'Schnell-Analyse'}{' '}
+                          · {g.accuracyEstimateUser?.toFixed(1)}%
                         </span>
                       ) : g.hasChessComAnnotations ? (
                         <span className="rounded-full bg-violet-500/14 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">

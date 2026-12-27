@@ -247,10 +247,16 @@ export const GameDetailPage: React.FC = () => {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          {/* Honest Data Source Badge */}
+          {/* Honest Data Source & Quality Badge */}
           {analysis ? (
-            <span className="rounded-full bg-sky-500/12 px-3 py-1 font-semibold text-sky-700 dark:text-sky-300">
-              Lokale Stockfish-Analyse ({analysis.engineVersion} · T{analysis.depth})
+            <span
+              className={`rounded-full px-3 py-1 font-semibold ${
+                analysis.profile === 'deep'
+                  ? 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+              }`}
+            >
+              {analysis.profile === 'deep' ? 'Vertiefende Analyse' : 'Schnell-Analyse'} ({analysis.engineVersion} · T{analysis.depth})
             </span>
           ) : game.hasChessComAnnotations ? (
             <span className="rounded-full bg-violet-500/14 px-3 py-1 font-semibold text-violet-700 dark:text-violet-300">
