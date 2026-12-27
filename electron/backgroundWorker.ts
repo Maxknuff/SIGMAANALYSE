@@ -43,6 +43,7 @@ export class BackgroundQueueManager {
 
   private loopRunning = false;
   private paused = false;
+  private isShuttingDown = false;
   private autoRestartBlocked = false;
   private suspendedBySystem = false;
   private currentAbort: AbortController | null = null;
@@ -371,10 +372,15 @@ export class BackgroundQueueManager {
   }
 
   private emit(force = false): void {
+    if (this.isShuttingDown) return;
     const now = Date.now();
     if (!force && now - this.lastEmitTs < 550) return;
     this.lastEmitTs = now;
-    this.hooks.onQueueStatus(this.getStatus());
+    try {
+      this.hooks.onQueueStatus(this.getStatus());
+    } catch {
+      // Ignore emits during teardown when DB/window may already be closed
+    }
   }
 
   startAutoWatchTimer(): void {
@@ -403,6 +409,7 @@ export class BackgroundQueueManager {
   }
 
   async checkNewGamesFromChessCom(allowFullCatchUp = true): Promise<void> {
+    if (this.isShuttingDown) return;
     const settings = this.db.getSettings();
     if (!settings.username || this.syncAbort) return;
 
@@ -413,6 +420,7 @@ export class BackgroundQueueManager {
 
     try {
       await syncProfile(this.db, settings.username);
+      if (this.isShuttingDown || ctrl.signal.aborted) return;
       const res = await importChessComArchiveGames({
         db: this.db,
         username: settings.username,
@@ -420,6 +428,7 @@ export class BackgroundQueueManager {
         signal: ctrl.signal,
         onProgress: this.hooks.onImportProgress,
       });
+      if (this.isShuttingDown || ctrl.signal.aborted) return;
       this.lastSyncAt = Date.now();
       this.db.setKv('last_chesscom_sync_at', this.lastSyncAt);
 
@@ -449,6 +458,7 @@ export class BackgroundQueueManager {
           logger: this.hooks.logger,
           onProgress: this.hooks.onImportProgress,
         });
+        if (this.isShuttingDown || ctrl.signal.aborted) return;
         if (fullRes.complete && !fullRes.cancelled) {
           this.db.setKv('last_full_archive_sync_at', Date.now());
           this.db.setKv('new_games_since_full_sync', 0);
@@ -479,15 +489,18 @@ export class BackgroundQueueManager {
       }
 
       // Always ensure the newest 10 games are queued UNLESS user explicitly clicked Cancel All!
-      if (!this.autoRestartBlocked) {
+      if (!this.autoRestartBlocked && !this.isShuttingDown) {
         this.enqueuePendingBackfill();
       }
     } catch (err) {
+      if (this.isShuttingDown) return;
       const msg = err instanceof Error ? err.message : 'Aktualisierung fehlgeschlagen.';
       this.syncStatusMessage = `Sync-Hinweis: ${msg}`;
     } finally {
       this.syncAbort = null;
-      this.emit(true);
+      if (!this.isShuttingDown) {
+        this.emit(true);
+      }
     }
   }
 
@@ -499,6 +512,7 @@ export class BackgroundQueueManager {
    * - Existing stored analyses on older games are NEVER deleted!
    */
   enqueuePendingBackfill(_limit?: number): number {
+    if (this.isShuttingDown) return 0;
     const settings = this.db.getSettings();
     if (!settings.username) return 0;
     const sfVersion = this.lastEngineVersion || this.stockfishManager.getStatus().version;
@@ -989,6 +1003,7 @@ export class BackgroundQueueManager {
   }
 
   shutdown(): void {
+    this.isShuttingDown = true;
     this.paused = true;
     this.autoRestartBlocked = true;
     this.stopAutoWatchTimer();
