@@ -52,3 +52,8 @@ Dieses Protokoll dokumentiert größere Richtungsänderungen, damit keine veralt
 - **Ersetzt:** Separater Zeitraumfilter `'today'` neben `'24h'`.
 - **Grund:** Vermeidet Überschneidung/Verwirrung; der gleitende Filter **„Letzte 24 Stunden“** (`now - 24h`) liefert konsistent die jüngste Aktivität unabhängig von Mitternacht.
 - **Status:** Aktiv seit `v2.4.0`.
+
+## DEC-010: Automatische Partieerkennung über bestehenden `/stats`-Endpunkt (`ELO-001`–`ELO-008`)
+- **Grund:** Chess.com veröffentlicht Rating-Änderungen in `/pub/player/{username}/stats` oft schneller als neue Partien in den Monatsarchiven.
+- **Neue Lösung:** Minimal-invasive Erweiterung (`electron/eloWatcher.ts`, Integration in `backgroundWorker.ts` & `main.ts`) ohne Änderung von UI/Statistiken/Training/Eröffnungen: `90s`-Poll, getrennte Überwachung von `rapid`/`blitz`/`bullet`, persistenter Pending-Status in `kv_settings` (`elo_sync_state`), Retry-Backoff (`30s–180s`), eindeutige Partienidentifikation über echte PGN-Daten, sofortige Prioritätsanalyse (`phase: 1, priority: 3500`) mit Duplikatschutz und unveränderten CPU-Grenzen.
+- **Status:** Aktiv seit `v2.5.0`.

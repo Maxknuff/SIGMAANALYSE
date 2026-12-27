@@ -3,31 +3,27 @@
 > **Ziel:** Jede neue Agent-Sitzung ohne Gesprächsverlauf soll exakt an diesem Punkt weitermachen können.
 
 ## 1. Was wurde zuletzt gemacht?
-- Update **`SIGMA-ANALYSE v2.4.0`** implementiert und unit-/build-getestet:
-  - **Vollständiges Schließen über `X` (`APP-001`–`APP-003`)**: Standard `minimizeToTray: false` + einmalige Migration `close_behavior_v240`, idempotentes `performCleanShutdown()`, `checkpointWal()` beim Schließen, `stopAndKill(true)` mit `taskkill /PID ... /T /F` auf Windows, Tray-Menüeintrag „Programm vollständig beenden“, `600 ms` Sicherheitsnetz `process.exit(0)`.
-  - **Zeitraumfilter (`DASH-001`–`DASH-002`)**: Doppeltes `Heute` entfernt; einziger kurzfristiger Filter ist gleitend **„Letzte 24 Stunden“** (`24h`, `48h`, `7d`, `1m`, `6m`, `1y`, `all`).
-  - **Rating-Diagramme (`DASH-003`–`DASH-004`)**: Echte Zeitachse (`timestampMs`, `scale="time"`), Uhrzeiten (`DD.MM. HH:mm`), individuelle Punkte bei mehreren Partien am selben Tag, Tooltips mit Datum, Uhrzeit, Vorher-/Nachher-Rating, Delta, Gegner & Ergebnis.
-  - **CP-/ACPL-Anzeige (`STAT-001`–`STAT-003`)**: Gewichteter ACPL konsequent in `CP` (mit Bauernwert-Einordnung & Tooltips) in Dashboard, Statistiken (neue KPI-Karte) & Einzelpartie — klar getrennt von Genauigkeit (`%`).
-  - **Kompakte Eröffnungen (`OPEN-001`–`OPEN-003`)**: Top 8 tatsächlich gespielte Eröffnungen, Tabs (`Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit dauerhaft gespeicherten ★-Favoriten), aufklappbare Komplettliste & einklappbares Theorie-Regal.
-  - **Dokumentation (`DOC-001`–`DOC-002`)**: Professionelles `README.md` + `docs/screenshots/README.md`.
-  - **Tests**: `tests/v220Features.test.ts` aktualisiert, `tests/v240Polish.test.ts` hinzugefügt.
+- Update **`SIGMA-ANALYSE v2.5.0`** (gezielte Implementierung ausschließlich für automatische Partieerkennung über Elo-Veränderungen; keinerlei Änderungen an Dashboard, Statistiken, Training oder Eröffnungen):
+  - Neu: `electron/eloWatcher.ts` (`extractRatingSnapshot`, `detectEloChanges`, `recordStatsAndDetectEloChange`, `selectNewEligibleGamesNewestFirst`, persistentes `elo_sync_state` in SQLite `kv_settings`).
+  - Integriert in `electron/backgroundWorker.ts` (`eloPollTimer` alle `90s` bzw. `30s`-Retry-Check, `pollRatingsForChanges`, `handleExternalStatsUpdate`, erweiterte `checkNewGamesFromChessCom` inkl. Recovery nach Neustart & verzögerten Archiven, dezente Status-/Glockenmeldungen).
+  - Einzeilige Anbindung in `electron/main.ts` (`chesscom:refreshProfile` → `queueManager.handleExternalStatsUpdate(rec.stats)`).
+  - Neue Testsuite: `tests/v250EloWatcher.test.ts` (alle 9 Pflichtszenarien bestanden).
 
 ## 2. Wo wurde aufgehört?
-- **Alle Aufgaben bis einschließlich `APP-001`–`APP-003` und `REL-005` sind abgeschlossen (`[x] DONE`).**
-- Veröffentlichtes Release: **`v2.4.0`** (Tag auf `9d166d8`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.4.0
-  - `SIGMA-ANALYSE.Setup.2.4.0.exe` (`110.935.220` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE.Setup.2.4.0.exe
-  - `SIGMA-ANALYSE-Portable-2.4.0.exe` (`100.449.898` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.4.0/SIGMA-ANALYSE-Portable-2.4.0.exe
+- **`ELO-001`–`ELO-008`, `typecheck`, `lint` und `test` (`9/9` Dateien, `37/37` Tests) sind fertig.**
+- **Offen (`REL-006`):** Source-Commit + Push, `npm.cmd run dist:win`, isolierter Smoke-Test, Git-Tag `v2.5.0`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
-- `npm.cmd test` → `8/8` Dateien, **`34/34` Tests bestanden**
-- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.4.0`, Portable `2.4.0`, Unpacked `2.4.0.0`, Commit `9d166d8`)
-- Shutdown-Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie): `4` Prozesse während Laufzeit → `CloseMainWindow()` → `Exited=True`, `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`, `close_behavior_v240 = "1"`, `minimizeToTray = false`, `877/41/4167` erhalten, **`0` Log-Fehler**.
-- `gh release view v2.4.0` → beide `.exe`-Assets verifiziert.
+- `npm.cmd test` → `9/9` Dateien, **`37/37` Tests bestanden** (`6,45 s`)
 
 ## 4. Nächster konkreter Arbeitsschritt
-- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.4.0`.
+1. Alle Änderungen committen & auf `origin/main` pushen.
+2. `npm.cmd run dist:win` ausführen (`Setup 2.5.0.exe` + `Portable-2.5.0.exe`).
+3. Isolierten Smoke-Test auf DB-Kopie ausführen (`ExitCode=0`, `0` Restprozesse, `0` Log-Fehler, DB intakt).
+4. Git-Tag `v2.5.0` setzen & pushen, GitHub-Release `v2.5.0` mit beiden EXEs veröffentlichen und via `gh release view v2.5.0` verifizieren.
+5. `REL-006` auf `[x] DONE` setzen und finalen Checkpoint committen & pushen.
 
 ## 6. Umgebungshinweise
 - Windows, **PowerShell 5.1** (`npm.cmd`/`npx.cmd`, `;` statt `&&`).

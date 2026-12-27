@@ -97,18 +97,24 @@
 - [x] `DONE` **OPEN-003**: Deutsche Erklärungen, Beispielvarianten und interaktives Schritt-für-Schritt-Brett vollständig erhalten.
 - [x] `DONE` **TRN-001**: Paginiertes SQL-Training (`6,71 ms`, Erhalt aller `2.340+` Positionen).
 
+## Automatische Partieerkennung über Elo-Veränderungen (`ELO-*` — v2.5.0)
+- [x] `DONE` **ELO-001**: Bestehende Rating-Überwachung untersuchen (`fetchStats`, `syncProfile`, `startAutoWatchTimer`, `checkNewGamesFromChessCom`, `enqueueGames`).
+- [x] `DONE` **ELO-002**: Änderungen pro Zeitkontrolle getrennt erkennen (`rapid`, `blitz`, `bullet` — Rating, W/L/D-Zähler, `lastDate`).
+- [x] `DONE` **ELO-003**: Neue Chess.com-Partien nach erkannten Rating-Veränderungen automatisch abrufen (inkl. Retry mit Backoff bei verzögerter Archiv-Veröffentlichung).
+- [x] `DONE` **ELO-004**: Neue Partien eindeutig über Game-ID, Zeitpunkt, Archiv, PGN & Rating identifizieren (keine künstlichen Partien ohne PGN).
+- [x] `DONE` **ELO-005**: Automatische Stockfish-Analyse mit höchster Priorität (`phase: 1, priority: 3500`, neueste zuerst) unter Beibehaltung aller CPU-Grenzen auslösen.
+- [x] `DONE` **ELO-006**: Doppelte Analysejobs über Game-ID + `pgnHash` + `isAnalysisCurrent` + Queue-Status verhindern.
+- [x] `DONE` **ELO-007**: Synchronisierungsstatus dauerhaft in SQLite (`elo_sync_state`) speichern & nach Neustart fortsetzen.
+- [x] `DONE` **ELO-008**: Fehler- und Wiederholungslogik getestet (`tests/v250EloWatcher.test.ts` — alle 9 Pflichtszenarien bestanden).
+
 ## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
 - [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler (`v2.4.0`).
 - [x] `DONE` **TEST-002**: ESLint (`npm.cmd run lint`) — 0 Fehler (`v2.4.0`).
-- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP- & v2.4.0-Tests (`npm.cmd test`) — `8/8` Dateien, **`34/34` Tests bestanden**.
+- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP-, v2.4.0- & v2.5.0-Elo-Tests (`npm.cmd test`) — `9/9` Dateien, **`37/37` Tests bestanden**.
 - [x] `DONE` **TEST-004**: Live-API-Benchmark (`withoutmax`, alle 12 Archive) — **`877/877`**, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB, 2. Lauf `0` Duplikate.
 - [x] `DONE` **REL-001**: GitHub-Release **`v2.1.0`** veröffentlicht.
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** gepusht (`6e6101c`).
 - [x] `DONE` **REL-003**: GitHub-Release **`v2.2.0`** veröffentlicht.
 - [x] `DONE` **REL-004**: GitHub-Release **`v2.3.0`** veröffentlicht (`0c0e5bd`).
-- [x] `DONE` **REL-005**: **`v2.4.0`** committen, Windows-EXEs bauen, Shutdown-Smoke-Test ausführen, Git-Tag `v2.4.0` setzen & als GitHub-Release veröffentlichen.
-  - [x] Commits & Push auf `origin/main` (`d308fd1`, Teardown-Race-Fix `9d166d8`)
-  - [x] `npm.cmd run dist:win` (`Setup 2.4.0.exe` `110.935.220` B, `Portable-2.4.0.exe` `100.449.898` B)
-  - [x] Isolierter Shutdown-Smoke-Test (`CloseMainWindow()` → `ExitCode=0`, `0` Restprozesse, `WAL = 0`, `0` Log-Fehler, `877` Partien / `41` Analysen / `4.167` Karten, `minimizeToTray: false`)
-  - [x] Git-Tag `v2.4.0` gepusht (`9d166d8`)
-  - [x] GitHub-Release `v2.4.0` inkl. beider EXEs veröffentlicht & via `gh release view v2.4.0` verifiziert
+- [x] `DONE` **REL-005**: GitHub-Release **`v2.4.0`** veröffentlicht (`9d166d8`).
+- [~] `IN_PROGRESS` **REL-006**: **`v2.5.0`** committen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.5.0` setzen & als GitHub-Release veröffentlichen.

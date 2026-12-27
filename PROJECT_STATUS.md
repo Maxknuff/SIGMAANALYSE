@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.4.0`** (veröffentlicht als GitHub-Release **`v2.4.0`** inkl. beider Windows-EXEs, Tag auf Commit `9d166d8`)
-- **Aktueller Entwicklungsstand:** **`v2.4.0` vollständig abgeschlossen, getestet (`34/34`), Shutdown-smoke-getestet (`0` Restprozesse, `0` Log-Fehler) und auf GitHub Releases veröffentlicht.**
-- **Letzte Aktualisierung:** `2026-12-27T20:34+01:00`
-- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.4.0`.
+- **Aktuelle Programmversion:** **`2.5.0`** (Release `v2.5.0` in Vorbereitung; vorheriges Release: **`v2.4.0`**, Tag `9d166d8`)
+- **Aktueller Entwicklungsstand:** **`v2.5.0` Code, Tests (`37/37`), Lint & Typecheck grün — Windows-EXEs, Smoke-Test & GitHub-Release folgen.**
+- **Letzte Aktualisierung:** `2026-12-27T20:56+01:00`
+- **Aktuell bearbeiteter Bereich:** `REL-006` — `v2.5.0` (Automatische Partieerkennung über Elo-Veränderungen) bauen, smoke-testen und veröffentlichen.
 
 ---
 
@@ -27,12 +27,13 @@
 | **Kompakte Eröffnungen** | `[x] DONE` | Top 8 tatsächlich gespielte Eröffnungen, Tabs (`Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit ★), Theorie-Regal einklappbar |
 | **Vollständiges Schließen über `X`** | `[x] DONE` | `minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard, `taskkill /T /F`, `WAL = 0`, `0` Restprozesse |
 | **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
-| **Release v2.4.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`110.935.220` B), Portable (`100.449.898` B), Shutdown-Smoke-Test bestanden, Release `v2.4.0` online |
+| **Automatische Elo-Partieerkennung** | `[x] DONE` | Nutzt `fetchStats` (`/stats`), trennt Rapid/Blitz/Bullet, `90s`-Poll, persistentes `elo_sync_state` (Retry mit Backoff), Priorität `3500`, Duplikatschutz & 3 klare Meldungen |
+| **Release v2.5.0 (EXE + GitHub-Release)** | `[~] IN_PROGRESS` | Tests (`37/37`), Lint & Typecheck grün; `dist:win`, Smoke-Test & Release-Upload folgen |
 
 ---
 
 ## Aktuelle Aufgabe
-- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`APP-001`–`APP-003` & `REL-005`** (`[x] DONE`) — **`v2.4.0`** gebaut, Shutdown-smoke-getestet und auf GitHub Releases veröffentlicht.
+- **`REL-006` (`[~] IN_PROGRESS`)**: `v2.5.0` committen, Windows-Installer & Portable EXE bauen, smoke-testen und als GitHub-Release `v2.5.0` veröffentlichen.
 
 ---
 

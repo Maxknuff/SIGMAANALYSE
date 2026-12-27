@@ -657,6 +657,7 @@ function registerIpcHandlers(): void {
     const settings = db.getSettings();
     if (!settings.username) return null;
     const rec = await syncProfile(db, settings.username);
+    queueManager.handleExternalStatsUpdate(rec.stats);
     broadcast('event:dataChanged', 'profile');
     return rec;
   });

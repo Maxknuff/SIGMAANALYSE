@@ -14,6 +14,7 @@ import type {
 import {
   DB_SCHEMA_VERSION,
   DETAILED_WINDOW_LIMIT,
+  computePgnHash,
   getProfileEngineParams,
   getResourcePreset,
   type LocalDatabase,
@@ -23,7 +24,16 @@ import {
   NativeStockfishEngine,
 } from './stockfishEngine';
 import type { StockfishManager } from './stockfishManager';
-import { importChessComArchiveGames, syncProfile } from './chesscomClient';
+import { fetchStats, importChessComArchiveGames, syncProfile } from './chesscomClient';
+import {
+  ELO_MAX_FAST_RETRIES,
+  ELO_POLL_INTERVAL_MS,
+  computeNextEloRetryDelayMs,
+  loadEloSyncState,
+  recordStatsAndDetectEloChange,
+  saveEloSyncState,
+  selectNewEligibleGamesNewestFirst,
+} from './eloWatcher';
 import type { AppLogger } from './logger';
 
 function readBuildMeta(): { appName: string; appVersion: string; buildDate: string; gitCommit: string } {
@@ -49,6 +59,10 @@ export class BackgroundQueueManager {
   private currentAbort: AbortController | null = null;
   private syncAbort: AbortController | null = null;
   private syncTimer: NodeJS.Timeout | null = null;
+  private eloPollTimer: NodeJS.Timeout | null = null;
+  private eloPollInFlight = false;
+  private lastEloPollAt = 0;
+  private eloTriggeredGameIds = new Set<string>();
 
   private currentGameId: string | null = null;
   private currentProfile: AnalysisProfile | null = null;
@@ -391,12 +405,105 @@ export class BackgroundQueueManager {
     this.syncTimer = setInterval(() => {
       void this.checkNewGamesFromChessCom();
     }, ms);
+    // Lightweight Elo poll timer (checks pending retries every 30s, polls /stats every 90s)
+    this.eloPollTimer = setInterval(() => {
+      void this.onEloPollTick();
+    }, 30_000);
   }
 
   stopAutoWatchTimer(): void {
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = null;
+    }
+    if (this.eloPollTimer) {
+      clearInterval(this.eloPollTimer);
+      this.eloPollTimer = null;
+    }
+  }
+
+  private async onEloPollTick(): Promise<void> {
+    if (this.isShuttingDown || this.paused || this.autoRestartBlocked || this.syncAbort || this.eloPollInFlight) {
+      return;
+    }
+    const settings = this.db.getSettings();
+    if (!settings.autoCheckNewGames || !settings.username) return;
+    const now = Date.now();
+    const pending = loadEloSyncState(this.db, settings.username)?.pending ?? null;
+
+    if (pending && pending.attempts < ELO_MAX_FAST_RETRIES && now >= pending.nextRetryAt) {
+      await this.checkNewGamesFromChessCom(false, true);
+      return;
+    }
+
+    if (now - this.lastEloPollAt >= ELO_POLL_INTERVAL_MS) {
+      await this.pollRatingsForChanges();
+    }
+  }
+
+  async pollRatingsForChanges(
+    fetchStatsImpl: (username: string) => Promise<import('@/types/chess').ChessComStats | null> = fetchStats
+  ): Promise<{ detected: boolean; triggeredSync: boolean }> {
+    if (this.isShuttingDown || this.paused || this.autoRestartBlocked || this.syncAbort || this.eloPollInFlight) {
+      return { detected: false, triggeredSync: false };
+    }
+    const settings = this.db.getSettings();
+    if (!settings.username) return { detected: false, triggeredSync: false };
+
+    this.eloPollInFlight = true;
+    this.lastEloPollAt = Date.now();
+    try {
+      const stats = await fetchStatsImpl(settings.username);
+      if (this.isShuttingDown) return { detected: false, triggeredSync: false };
+      const { state, detection } = recordStatsAndDetectEloChange(this.db, settings.username, stats);
+      if (detection.hasChange) {
+        const pendingSummary = state.pending?.summary ?? '';
+        this.syncStatusMessage = 'Neue Partie erkannt – Import wird gestartet.';
+        this.emitNotification({
+          id: `elo:${settings.username.toLowerCase()}:${detection.affectedTimeClasses.join('-')}:${state.pending?.detectedAt ?? Date.now()}:${state.lastKnown.rapid.rating ?? 0}-${state.lastKnown.blitz.rating ?? 0}-${state.lastKnown.bullet.rating ?? 0}`,
+          kind: 'import',
+          title: 'Neue Partie erkannt – Import wird gestartet.',
+          body: pendingSummary ? `Rating-Veränderung erkannt: ${pendingSummary}` : 'Prüfe Chess.com auf neue Partien…',
+          createdAt: Date.now(),
+        });
+        this.emit(true);
+        this.hooks.logger?.info('elo', `Rating-Änderung erkannt (${pendingSummary}) — starte automatischen Import.`);
+        this.eloPollInFlight = false;
+        await this.checkNewGamesFromChessCom(false, true);
+        return { detected: true, triggeredSync: true };
+      }
+
+      if (state.pending && state.pending.attempts < ELO_MAX_FAST_RETRIES && Date.now() >= state.pending.nextRetryAt) {
+        this.eloPollInFlight = false;
+        await this.checkNewGamesFromChessCom(false, true);
+        return { detected: false, triggeredSync: true };
+      }
+      return { detected: false, triggeredSync: false };
+    } catch (err) {
+      this.hooks.logger?.warn('elo', `Rating-Prüfung fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`);
+      return { detected: false, triggeredSync: false };
+    } finally {
+      this.eloPollInFlight = false;
+    }
+  }
+
+  handleExternalStatsUpdate(stats: import('@/types/chess').ChessComStats | null): void {
+    if (this.isShuttingDown || this.autoRestartBlocked) return;
+    const settings = this.db.getSettings();
+    if (!settings.username || !stats) return;
+    const { state, detection } = recordStatsAndDetectEloChange(this.db, settings.username, stats);
+    if (detection.hasChange) {
+      const pendingSummary = state.pending?.summary ?? '';
+      this.syncStatusMessage = 'Neue Partie erkannt – Import wird gestartet.';
+      this.emitNotification({
+        id: `elo:${settings.username.toLowerCase()}:${detection.affectedTimeClasses.join('-')}:${state.pending?.detectedAt ?? Date.now()}:${state.lastKnown.rapid.rating ?? 0}-${state.lastKnown.blitz.rating ?? 0}-${state.lastKnown.bullet.rating ?? 0}`,
+        kind: 'import',
+        title: 'Neue Partie erkannt – Import wird gestartet.',
+        body: pendingSummary ? `Rating-Veränderung erkannt: ${pendingSummary}` : 'Prüfe Chess.com auf neue Partien…',
+        createdAt: Date.now(),
+      });
+      this.emit(true);
+      void this.checkNewGamesFromChessCom(false, true);
     }
   }
 
@@ -408,34 +515,142 @@ export class BackgroundQueueManager {
     }
   }
 
-  async checkNewGamesFromChessCom(allowFullCatchUp = true): Promise<void> {
+  async checkNewGamesFromChessCom(
+    allowFullCatchUp = true,
+    fromEloTrigger = false
+  ): Promise<void> {
     if (this.isShuttingDown) return;
     const settings = this.db.getSettings();
     if (!settings.username || this.syncAbort) return;
 
     const ctrl = new AbortController();
     this.syncAbort = ctrl;
-    this.syncStatusMessage = 'Prüfe Chess.com auf neue Partien…';
+    this.syncStatusMessage = fromEloTrigger
+      ? 'Neue Partie erkannt – Import wird gestartet.'
+      : 'Prüfe Chess.com auf neue Partien…';
     this.emit(true);
 
     try {
-      await syncProfile(this.db, settings.username);
+      const syncedProfile = await syncProfile(this.db, settings.username);
       if (this.isShuttingDown || ctrl.signal.aborted) return;
+
+      // Record stats & detect any per-time-class Elo change (Rapid / Blitz / Bullet)
+      const { state: eloState, detection: eloDetection } = recordStatsAndDetectEloChange(
+        this.db,
+        settings.username,
+        syncedProfile?.stats ?? null
+      );
+      const eloActive = fromEloTrigger || eloDetection.hasChange || Boolean(eloState.pending);
+      if (eloDetection.hasChange && !fromEloTrigger) {
+        const pendingSummary = eloState.pending?.summary ?? '';
+        this.syncStatusMessage = 'Neue Partie erkannt – Import wird gestartet.';
+        this.emitNotification({
+          id: `elo:${settings.username.toLowerCase()}:${eloDetection.affectedTimeClasses.join('-')}:${eloState.pending?.detectedAt ?? Date.now()}:${eloState.lastKnown.rapid.rating ?? 0}-${eloState.lastKnown.blitz.rating ?? 0}-${eloState.lastKnown.bullet.rating ?? 0}`,
+          kind: 'import',
+          title: 'Neue Partie erkannt – Import wird gestartet.',
+          body: pendingSummary ? `Rating-Veränderung erkannt: ${pendingSummary}` : 'Prüfe Chess.com auf neue Partien…',
+          createdAt: Date.now(),
+        });
+        this.emit(true);
+      }
+
       const res = await importChessComArchiveGames({
         db: this.db,
         username: settings.username,
         mode: 'update',
         signal: ctrl.signal,
+        logger: this.hooks.logger,
         onProgress: this.hooks.onImportProgress,
       });
       if (this.isShuttingDown || ctrl.signal.aborted) return;
       this.lastSyncAt = Date.now();
       this.db.setKv('last_chesscom_sync_at', this.lastSyncAt);
 
-      const pendingSinceFull = (this.db.getKv<number>('new_games_since_full_sync') ?? 0) + res.insertedIds.length;
-      const hasDoneFull = Boolean(this.db.getKv<number>('last_full_archive_sync_at'));
+      const sfVersion = this.lastEngineVersion || this.stockfishManager.getStatus().version;
+      const newEligible = selectNewEligibleGamesNewestFirst(this.db, res.insertedIds, sfVersion);
+
+      // If an Elo trigger was pending and insertedIds was empty, check whether a matching newer game is already in DB
+      let resolvedViaExisting = false;
+      if (eloState.pending && newEligible.length === 0) {
+        const top10Ids = this.db.getTopEligibleGameIds(settings.username, DETAILED_WINDOW_LIMIT);
+        const newerInDb = top10Ids
+          .map((id) => this.db.getGameById(id))
+          .filter((g): g is NonNullable<typeof g> => Boolean(g && g.endTime > eloState.pending!.baselineLatestEndTime));
+        if (newerInDb.length > 0) {
+          resolvedViaExisting = true;
+          const needAnalysis = newerInDb.filter(
+            (g) => !this.db.isAnalysisCurrent(g.id, g.pgnHash || computePgnHash(g.pgn), 'deep', sfVersion)
+          );
+          if (needAnalysis.length > 0) {
+            newEligible.push(...needAnalysis.sort((a, b) => b.endTime - a.endTime));
+          }
+        }
+      }
 
       if (res.insertedIds.length > 0) {
+        this.hooks.onDataChanged('games');
+      }
+
+      let eloEnqueuedCount = 0;
+      if (eloActive && newEligible.length > 0 && !this.autoRestartBlocked) {
+        // Clear pending Elo trigger — actual game(s) with real PGN were identified & imported!
+        const curState = loadEloSyncState(this.db, settings.username);
+        if (curState && curState.pending) {
+          saveEloSyncState(this.db, { ...curState, pending: null });
+        }
+
+        const detailParams = this.getActiveEngineParams('deep');
+        const targetDepth = Math.max(12, Math.min(20, settings.engineDepth || detailParams.depth || 14));
+        const orderedIds = newEligible.map((g) => g.id);
+        eloEnqueuedCount = this.db.enqueueGames(orderedIds, {
+          profile: 'deep',
+          phase: 1,
+          priority: 3500,
+          intensity: 'standard',
+          targetDepth,
+          engineVersion: sfVersion,
+        });
+        for (const id of orderedIds) this.eloTriggeredGameIds.add(id);
+
+        if (eloEnqueuedCount > 0) {
+          this.syncStatusMessage = 'Neue Partie importiert – Stockfish-Analyse gestartet.';
+          this.emitNotification({
+            id: `elo_import:${orderedIds[0]}:${orderedIds.length}`,
+            kind: 'import',
+            title: 'Neue Partie importiert – Stockfish-Analyse gestartet.',
+            body:
+              orderedIds.length === 1
+                ? `vs. ${newEligible[0].opponentName} wird automatisch mit höchster Priorität analysiert.`
+                : `${orderedIds.length} neue Partien wurden eingereiht (neueste zuerst).`,
+            gameId: orderedIds[0],
+            opponentName: newEligible[0].opponentName,
+            dateIso: newEligible[0].dateIso,
+            createdAt: this.lastSyncAt,
+          });
+          if (!this.paused) {
+            void this.startLoop();
+          }
+        } else {
+          this.syncStatusMessage = 'Neue Partie bereits analysiert oder in der Warteschlange.';
+        }
+      } else if (eloState.pending && resolvedViaExisting) {
+        saveEloSyncState(this.db, { ...eloState, pending: null });
+        this.syncStatusMessage = 'Neue Partie erkannt – bereits vollständig analysiert.';
+      } else if (eloState.pending && newEligible.length === 0) {
+        // Chess.com has updated /stats but archive endpoint has not published the game yet -> persist retry!
+        const attempts = eloState.pending.attempts + 1;
+        const nextRetryAt = Date.now() + computeNextEloRetryDelayMs(attempts);
+        saveEloSyncState(this.db, {
+          ...eloState,
+          pending: {
+            ...eloState.pending,
+            attempts,
+            lastAttemptAt: Date.now(),
+            nextRetryAt,
+          },
+        });
+        this.syncStatusMessage = `Rating-Änderung erkannt (${eloState.pending.summary}) – warte auf Veröffentlichung durch Chess.com (Versuch ${attempts}).`;
+      } else if (res.insertedIds.length > 0) {
         this.emitNotification({
           id: `import:${this.lastSyncAt}:${res.insertedIds.length}`,
           kind: 'import',
@@ -443,8 +658,10 @@ export class BackgroundQueueManager {
           body: `Die neuesten Partien wurden aktualisiert und für die Top-10-Analyse eingereiht.`,
           createdAt: this.lastSyncAt,
         });
-        this.hooks.onDataChanged('games');
       }
+
+      const pendingSinceFull = (this.db.getKv<number>('new_games_since_full_sync') ?? 0) + res.insertedIds.length;
+      const hasDoneFull = Boolean(this.db.getKv<number>('last_full_archive_sync_at'));
 
       // Requirement 3.2: if >= 9 new games since last full sync (or never ran full sync yet), run full archive catch-up!
       if (allowFullCatchUp && (!hasDoneFull || pendingSinceFull >= 9)) {
@@ -480,12 +697,13 @@ export class BackgroundQueueManager {
         this.syncStatusMessage = fullRes.complete
           ? `Gesamthistorie vollständig synchronisiert (${fullRes.found} geprüft, ${fullRes.imported} neu).`
           : `Synchronisierung unvollständig – ${fullRes.failedArchives} Archiv(e) fehlgeschlagen.`;
-      } else {
+      } else if (!eloState.pending && eloEnqueuedCount === 0) {
         this.db.setKv('new_games_since_full_sync', pendingSinceFull);
-        this.syncStatusMessage =
-          res.insertedIds.length > 0
-            ? `${res.insertedIds.length} neue Partie(n) gefunden — Top-10-Analyse aktualisiert.`
-            : 'Aktuell (frische Partien erscheinen ggf. leicht verzögert durch Chess.com-Caching).';
+        if (res.insertedIds.length > 0) {
+          this.syncStatusMessage = `${res.insertedIds.length} neue Partie(n) gefunden — Top-10-Analyse aktualisiert.`;
+        } else if (!resolvedViaExisting) {
+          this.syncStatusMessage = 'Aktuell (frische Partien erscheinen ggf. leicht verzögert durch Chess.com-Caching).';
+        }
       }
 
       // Always ensure the newest 10 games are queued UNLESS user explicitly clicked Cancel All!
@@ -951,11 +1169,15 @@ export class BackgroundQueueManager {
             });
           }
 
+          if (this.eloTriggeredGameIds.delete(game.id)) {
+            this.syncStatusMessage = 'Partieanalyse abgeschlossen.';
+          }
+
           this.emitNotification({
             id: `analysis:${game.id}:${analysis.profile}:${analysis.depth}`,
             kind: 'analysis_done',
-            title: `Analyse fertig: vs. ${game.opponentName}`,
-            body: `Genauigkeit (Schätzung): ${analysis.userSummary.accuracyEstimate.toFixed(1)} % · ${userBrilliants.length > 0 ? `${userBrilliants.length}× Brilliant · ` : ''}${analysis.userSummary.blunder} Blunder`,
+            title: 'Partieanalyse abgeschlossen.',
+            body: `vs. ${game.opponentName} · Genauigkeit (Schätzung): ${analysis.userSummary.accuracyEstimate.toFixed(1)} % · ${userBrilliants.length > 0 ? `${userBrilliants.length}× Brilliant · ` : ''}${analysis.userSummary.blunder} Blunder`,
             gameId: game.id,
             opponentName: game.opponentName,
             dateIso: game.dateIso,

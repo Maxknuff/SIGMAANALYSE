@@ -2,6 +2,30 @@
 
 Alle wesentlichen Änderungen an **SIGMA-ANALYSE** (`Maxknuff/SIGMAANALYSE`) werden hier versioniert dokumentiert.
 
+## [2.5.0] — 2026-12-27
+
+### Neu (Automatische Partieerkennung über Elo-Veränderungen)
+- **Automatische Elo-Überwachung pro Zeitkontrolle (`electron/eloWatcher.ts`)**:
+  - Nutzt direkt den bestehenden Chess.com-Stats-Endpunkt (`/pub/player/{username}/stats` via `fetchStats` / `syncProfile`) — keine parallele Architektur, keine Änderungen an Dashboard, Statistiken, Training oder Eröffnungen.
+  - Vergleicht **Rapid**, **Blitz** und **Bullet** getrennt (Rating-Änderung, `wins+losses+draws`-Zuwachs inkl. Remis mit 0 Elo-Delta sowie `lastDate`).
+  - Leichtgewichtige Prüfung alle `90 Sekunden` während des Hintergrundbetriebs (`eloPollTimer`) sowie automatisch bei jedem Programmstart, Routine-Sync und manueller Profilaktualisierung (`chesscom:refreshProfile`).
+- **Dauerhafter Synchronisierungsstatus & verzögerte Chess.com-Archive**:
+  - Ein erkannter Rating-Wechsel wird sofort in SQLite (`kv_settings` → `elo_sync_state`) persistiert, sodass weder verzögerte Archiv-Veröffentlichungen (HTTP `304`) noch ein Schließen/Neustart der Anwendung die Erkennung verlieren.
+  - Kontrollierte Wiederholungen mit Backoff (`30s → 60s → 90s → 120s → 180s`, max. `20` Schnellversuche).
+  - Keine künstlichen Partien und keine Analysen ohne echte PGN-Daten.
+- **Sofortige Prioritätsanalyse & Duplikatschutz**:
+  - Neu identifizierte Partien werden chronologisch **neueste zuerst** mit höchster automatischer Priorität (`phase: 1, priority: 3500`) in die bestehende Stockfish-Warteschlange eingereiht (alle bisherigen Ressourcenprofile & CPU-Grenzen bleiben unverändert).
+  - Strenger Schutz vor doppelten Analysen über `gameId`, `pgnHash`, `isAnalysisCurrent` und Queue-Status.
+- **Dezente Status- & Benachrichtigungsmeldungen** (über bestehende Glocke & Warteschlangenstatus):
+  - *„Neue Partie erkannt – Import wird gestartet.“*
+  - *„Neue Partie importiert – Stockfish-Analyse gestartet.“*
+  - *„Partieanalyse abgeschlossen.“*
+
+### Tests
+- Neue Testsuite `tests/v250EloWatcher.test.ts` für alle 9 Pflichtszenarien (Rapid/Blitz/Bullet getrennt, Remis mit 0 Delta, mehrere Partien neueste zuerst, verzögertes Archiv/Retry, Duplikatschutz, bereits analysierte Partien, Abbruch/Schließen & Fortsetzen nach Neustart).
+
+---
+
 ## [2.4.0] — 2026-12-27
 
 ### Behoben (Vollständiges Schließen & Zeitraumfilter)
