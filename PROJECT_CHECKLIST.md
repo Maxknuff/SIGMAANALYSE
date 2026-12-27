@@ -117,7 +117,12 @@
 - [x] `DONE` **BUG-007**: Automatische Partienerkennung unabhängig von Elo-Änderung repariert (Elo bleibt nur zusätzlicher Hinweis).
 - [x] `DONE` **BUG-008**: Doppelte Importe über kanonische Signatur verhindert (`findMatchingDuplicateGameId` in `electron/database.ts`).
 - [x] `DONE` **BUG-009**: Alle 12 Pflichtszenarien (`tests/v251SyncBugfix.test.ts`, **`40/40`**) + **Live-Proof** (`withoutMax vs tymon301017` aus echtem Chess.com `/pgn` erkannt & importiert, 2. Lauf `0 neu / 193 vorh.`) bestanden.
-- [~] `IN_PROGRESS` **BUG-010**: Neue Windows-Version (`v2.5.1`) bauen, smoke-testen und auf GitHub Releases veröffentlichen.
+- [x] `DONE` **BUG-010**: Neue Windows-Version (`v2.5.1`) bauen, smoke-testen und auf GitHub Releases veröffentlichen.
+  - [x] Commit & Push auf `origin/main` (`5a04971`)
+  - [x] `npm.cmd run dist:win` (`Setup 2.5.1.exe` `110.940.383` B, `Portable-2.5.1.exe` `100.445.525` B)
+  - [x] E2E-EXE-Live-Test (`tymon301017` bei JSON `304` über `/pgn` erkannt, importiert & `phase: 1, priority: 3500`, `0` Duplikate, `ExitCode=0`, `0` Restprozesse, `WAL = 0`, `0` Log-Fehler)
+  - [x] Git-Tag `v2.5.1` gepusht (`5a04971`)
+  - [x] GitHub-Release `v2.5.1` inkl. beider EXEs veröffentlicht & via `gh release view v2.5.1` verifiziert
 
 ## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
 - [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler (`v2.4.0`).

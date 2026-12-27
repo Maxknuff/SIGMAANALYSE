@@ -11,23 +11,25 @@
   - Neue Testsuite: `tests/v251SyncBugfix.test.ts`.
 
 ## 2. Wo wurde aufgehört?
-- **`BUG-001`–`BUG-009`, `typecheck`, `lint`, `test` (`10/10` Dateien, `40/40` Tests) und Live-Proof (`withoutMax vs tymon301017` erkannt & importiert, 2. Lauf `0` Duplikate) sind bestanden.**
-- **Offen (`BUG-010`):** Commit & Push, `npm.cmd run dist:win`, Smoke-Test, Git-Tag `v2.5.1`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
+- **Alle Aufgaben bis einschließlich `BUG-001`–`BUG-010` sind abgeschlossen (`[x] DONE`).**
+- Veröffentlichtes Release: **`v2.5.1`** (Tag auf `5a04971`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.1
+  - `SIGMA-ANALYSE.Setup.2.5.1.exe` (`110.940.383` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.1/SIGMA-ANALYSE.Setup.2.5.1.exe
+  - `SIGMA-ANALYSE-Portable-2.5.1.exe` (`100.445.525` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.1/SIGMA-ANALYSE-Portable-2.5.1.exe
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
 - `npm.cmd test` → `10/10` Dateien, **`40/40` Tests bestanden** (`6,38 s`)
-- Live-Proof (DB-Kopie ohne `pgn:b84ecfa0`):
-  - Lauf 1: **`1 neue Partie erkannt und importiert`** (`cc:https://www.chess.com/game/live/94b37aee-0231-11f2-abce-4e823d01000f`, `withoutMax vs tymon301017`, `903 vs 875`, `blitz`, `82 Plies`, `hasPgn: true`).
-  - Lauf 2: `0 neu / 193 vorh.`, `statusReason: "up_to_date"`, `DB final count: 879`.
+- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.5.1`, Portable `2.5.1`, Unpacked `2.5.1.0`, Commit `5a04971`)
+- Live-Proof & E2E-EXE-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie ohne `tymon301017`):
+  - Trotz JSON `HTTP 304`: `2026-12: JSON 304, aber 1 neue Partie(n) über offizielles PGN-Archiv gefunden!`
+  - `879 → 880` Partien (`cc:https://www.chess.com/game/live/94b37aee-0231-11f2-abce-4e823d01000f`), eingereiht mit **`phase: 1, priority: 3500`**.
+  - Dedup-Prüfung: `0` Duplikate zwischen `cc:<numeric>`, `cc:<uuid>` und `pgn:<hash>`.
+  - Shutdown: `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`, **`0` Log-Fehler**.
+- `gh release view v2.5.1` → beide `.exe`-Assets verifiziert.
 
 ## 4. Nächster konkreter Arbeitsschritt
-1. Alle Änderungen committen & auf `origin/main` pushen.
-2. `npm.cmd run dist:win` ausführen (`Setup 2.5.1.exe` + `Portable-2.5.1.exe`).
-3. Isolierten Smoke-Test auf DB-Kopie ausführen.
-4. Git-Tag `v2.5.1` setzen & pushen, GitHub-Release `v2.5.1` mit beiden EXEs veröffentlichen und verifizieren.
-5. `BUG-010` auf `[x] DONE` setzen und finalen Checkpoint committen & pushen.
+- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.5.1`.
 
 ## 6. Umgebungshinweise
 - Windows, **PowerShell 5.1** (`npm.cmd`/`npx.cmd`, `;` statt `&&`).

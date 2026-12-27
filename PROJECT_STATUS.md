@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.5.1`** (Bugfix-Release `v2.5.1` in Vorbereitung; vorheriges Release: **`v2.5.0`**, Tag `c0448c5`)
-- **Aktueller Entwicklungsstand:** **`v2.5.1` kritischer Chess.com-Partienerkennungs-Bugfix live reproduziert (`191` JSON vs `192` PGN inkl. `tymon301017`), behoben, getestet (`40/40`) und live verifiziert (`1 neu`, 2. Lauf `0 neu` / `0` Duplikate).**
-- **Letzte Aktualisierung:** `2026-12-27T21:24+01:00`
-- **Aktuell bearbeiteter Bereich:** `BUG-010` — `v2.5.1` committen, Windows-EXEs bauen, smoke-testen und als GitHub-Release veröffentlichen.
+- **Aktuelle Programmversion:** **`2.5.1`** (veröffentlicht als GitHub-Release **`v2.5.1`** inkl. beider Windows-EXEs, Tag auf Commit `5a04971`)
+- **Aktueller Entwicklungsstand:** **`v2.5.1` kritischer Chess.com-Partienerkennungs-Bugfix vollständig abgeschlossen, getestet (`40/40`), live in der kompilierten EXE verifiziert (`JSON 304 → PGN-Fund tymon301017 → Import + Priorität 3500`, `0` Duplikate, `0` Log-Fehler) und auf GitHub Releases veröffentlicht.**
+- **Letzte Aktualisierung:** `2026-12-27T21:33+01:00`
+- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.5.1`.
 
 ---
 
@@ -28,12 +28,12 @@
 | **Vollständiges Schließen über `X`** | `[x] DONE` | `minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard, `taskkill /T /F`, `WAL = 0`, `0` Restprozesse |
 | **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
 | **Automatische Elo-Partieerkennung** | `[x] DONE` | Nutzt `fetchStats` (`/stats`), trennt Rapid/Blitz/Bullet, `90s`-Poll, persistentes `elo_sync_state`; **in `v2.5.1` ergänzt:** JSON+PGN-Archivabgleich & Elo-unabhängige Erkennung |
-| **Bugfix Chess.com-Partienerkennung (`v2.5.1`)** | `[~] IN_PROGRESS` | Tests (`40/40`), Lint, Typecheck & Live-Proof (`tymon301017` erkannt & importiert, `0` Duplikate) bestanden; `dist:win`, Smoke-Test & Release folgen |
+| **Bugfix Chess.com-Partienerkennung (`v2.5.1`)** | `[x] DONE` | Verifiziert: Installer (`110.940.383` B), Portable (`100.445.525` B), E2E-EXE-Live-Test (`tymon301017` bei JSON `304` über `/pgn` erkannt, importiert & `phase: 1, priority: 3500`), Release `v2.5.1` online |
 
 ---
 
 ## Aktuelle Aufgabe
-- **`BUG-010` (`[~] IN_PROGRESS`)**: `v2.5.1` committen, Windows-Installer & Portable EXE bauen, smoke-testen und als GitHub-Release `v2.5.1` veröffentlichen.
+- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`BUG-001`–`BUG-010`** (`[x] DONE`) — **`v2.5.1`** gebaut, live smoke-getestet und auf GitHub Releases veröffentlicht.
 
 ---
 
@@ -45,13 +45,13 @@
 ---
 
 ## Letzter sicherer Fortschritt
-- **Release-Commit / Tag:** `v2.5.0` → **`c0448c5`**
-- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.0
-  - Installer (`110.938.384` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE.Setup.2.5.0.exe
-  - Portable (`100.444.297` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.0/SIGMA-ANALYSE-Portable-2.5.0.exe
-- **Verifizierter Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf Kopie der echten DB):**
-  - PE-Versionen: Setup `2.5.0`, Portable `2.5.0`, Unpacked `2.5.0.0`
-  - `elo_sync_state` live befüllt: `rapid: 838 (271)`, `blitz: 895 (446)`, `bullet: 664 (74)`
-  - `CloseMainWindow()` → `Exited=True`, `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`
-  - `878` Partien, `42` Analysen, `4.167` Trainingskarten erhalten; **`0` Log-Fehler**
+- **Release-Commit / Tag:** `v2.5.1` → **`5a04971`**
+- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.1
+  - Installer (`110.940.383` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.1/SIGMA-ANALYSE.Setup.2.5.1.exe
+  - Portable (`100.445.525` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.1/SIGMA-ANALYSE-Portable-2.5.1.exe
+- **Verifizierter E2E-EXE-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie ohne `tymon301017`):**
+  - PE-Versionen: Setup `2.5.1`, Portable `2.5.1`, Unpacked `2.5.1.0`
+  - Vor Start: `879` Partien (`tymon301017 = 0`) → nach Start (trotz JSON `HTTP 304`!): `2026-12: JSON 304, aber 1 neue Partie(n) über offizielles PGN-Archiv gefunden!` → **`880` Partien**, eingereiht mit **`phase: 1, priority: 3500`**
+  - Dedup-Prüfung (mit `191007493494` bereits in DB): `1` Zeile `tymon301017`, `0` Duplikate
+  - Shutdown: `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`, **`0` Log-Fehler**
 - **Live-Benchmark (`withoutmax`, temporäre DB):** `877/877` Partien in `34,7 s`, `12/12` Archive fertig, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB; 2. Lauf: `0` neu / `687` übersprungen (`2026/12` HTTP `304`), `0` Duplikate.
