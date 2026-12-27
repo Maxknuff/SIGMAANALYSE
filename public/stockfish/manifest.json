@@ -1,0 +1,35 @@
+{
+  "generatedAt": "2026-12-27T15:40:52.848Z",
+  "version": "19",
+  "files": [
+    {
+      "file": "stockfish-19-lite-single.js",
+      "url": "/stockfish/stockfish-19-lite-single.js",
+      "bytes": 28360,
+      "tier": "fast",
+      "kind": "js"
+    },
+    {
+      "file": "stockfish-19-lite-single.wasm",
+      "url": "/stockfish/stockfish-19-lite-single.wasm",
+      "bytes": 1845971,
+      "tier": "fast",
+      "kind": "wasm"
+    },
+    {
+      "file": "stockfish-19-single.js",
+      "url": "/stockfish/stockfish-19-single.js",
+      "bytes": 28260,
+      "tier": "strong",
+      "kind": "js"
+    },
+    {
+      "file": "stockfish-19-single.wasm",
+      "url": "https://unpkg.com/stockfish@19.0.2/bin/stockfish-19-single.wasm",
+      "bytes": 99169054,
+      "tier": "strong",
+      "kind": "wasm",
+      "remote": true
+    }
+  ]
+}
