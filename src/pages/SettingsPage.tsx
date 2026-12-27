@@ -478,7 +478,7 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-4 pt-1">
-          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.minimizeToTray} onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })} /> Beim Schließen in System-Tray minimieren</label>
+          <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.minimizeToTray} onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })} /> Beim Klick auf X in System-Tray minimieren (Std.: Aus — beendet komplett)</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.launchAtStartup} onChange={(e) => void updateSettings({ launchAtStartup: e.target.checked })} /> Mit Windows starten (optional)</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={Boolean(settings.desktopNotifications)} onChange={(e) => void updateSettings({ desktopNotifications: e.target.checked })} /> Native Windows-Benachrichtigungen (z. B. bei Brilliant)</label>
           <label className="inline-flex items-center gap-2"><input type="checkbox" checked={settings.autoCheckNewGames} onChange={(e) => void updateSettings({ autoCheckNewGames: e.target.checked })} /> Automatisch auf neue Chess.com-Partien prüfen</label>

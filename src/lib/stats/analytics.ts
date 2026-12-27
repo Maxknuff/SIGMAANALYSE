@@ -24,8 +24,13 @@ export interface OverallStats {
 
 export interface RatingPoint {
   date: string;
+  dateOnly?: string;
+  timeOnly?: string;
   timestamp: number;
+  timestampMs?: number;
   rating: number;
+  previousRating?: number | null;
+  ratingDelta?: number | null;
   timeClass: TimeClass;
   result: GameResult;
   opponent: string;
@@ -387,11 +392,10 @@ export function computeOpeningStats(
   return rows;
 }
 
-export type TimeframeKey = 'today' | '24h' | '48h' | '7d' | '1m' | '6m' | '1y' | 'all';
+export type TimeframeKey = '24h' | '48h' | '7d' | '1m' | '6m' | '1y' | 'all';
 
 export const TIMEFRAME_OPTIONS: Array<{ key: TimeframeKey; label: string; short: string }> = [
-  { key: 'today', label: 'Heute', short: 'Heute' },
-  { key: '24h', label: 'Letzte 24 Stunden', short: '24h' },
+  { key: '24h', label: 'Letzte 24 Stunden', short: 'Letzte 24 Std.' },
   { key: '48h', label: 'Letzte 48 Stunden', short: '48h' },
   { key: '7d', label: 'Letzte 7 Tage', short: '7T' },
   { key: '1m', label: 'Letzter Monat', short: '1M' },
@@ -401,16 +405,11 @@ export const TIMEFRAME_OPTIONS: Array<{ key: TimeframeKey; label: string; short:
 ];
 
 /**
- * Returns local-timezone epoch start (ms) for the requested timeframe.
- * Explicitly distinguishes `'today'` (local midnight 00:00) from `'24h'` (rolling now - 24h).
+ * Returns local-timezone epoch start (ms) for the requested rolling timeframe.
+ * `24h` is strictly rolling (`nowMs - 24h`), never clipped to calendar midnight.
  */
 export function getTimeframeStartMs(timeframe: TimeframeKey, nowMs = Date.now()): number {
-  const now = new Date(nowMs);
   switch (timeframe) {
-    case 'today': {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      return start.getTime();
-    }
     case '24h':
       return nowMs - 24 * 60 * 60 * 1000;
     case '48h':
@@ -453,9 +452,34 @@ export interface TimeframeRatingStats {
   eloDelta: number | null;
   bestRating: number | null;
   analyzedGames: number;
+  totalEvaluatedMoves: number;
   avgAccuracyEstimate: number | null;
   avgAcpl: number | null;
-  ratingHistory: Array<RatingPoint & { label: string }>;
+  hasMultipleGamesSameDay: boolean;
+  ratingHistory: Array<RatingPoint & { label: string; timestampMs: number; dateOnly: string; timeOnly: string; previousRating: number | null; ratingDelta: number | null }>;
+}
+
+export function formatRatingAxisTick(
+  timestampMs: number,
+  timeframe: TimeframeKey,
+  showTimes: boolean
+): string {
+  const d = new Date(timestampMs);
+  if (timeframe === '24h' || timeframe === '48h') {
+    const day = d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+    const time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    return `${day} ${time}`;
+  }
+  if (showTimes && timeframe === '7d') {
+    const day = d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+    const time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    return `${day} ${time}`;
+  }
+  return d.toLocaleDateString('de-DE', {
+    day: '2-digit',
+    month: '2-digit',
+    ...(timeframe === 'all' || timeframe === '1y' ? { year: '2-digit' } : {}),
+  });
 }
 
 export function computeTimeframeStats(
@@ -466,10 +490,23 @@ export function computeTimeframeStats(
   nowMs = Date.now()
 ): TimeframeRatingStats {
   const startMs = getTimeframeStartMs(timeframe, nowMs);
-  const scoped = games
+  const allForClass = games
     .filter((g) => g.isStandardVariant && g.timeClass === timeClass)
-    .filter((g) => g.endTime * 1000 >= startMs && g.endTime * 1000 <= nowMs + 60_000)
     .sort((a, b) => a.endTime - b.endTime);
+
+  // Build map of previous recorded rating for accurate per-game delta even at the start of a filtered window
+  const prevRatingByGameId = new Map<string, number | null>();
+  let lastSeenRating: number | null = null;
+  for (const g of allForClass) {
+    prevRatingByGameId.set(g.id, lastSeenRating);
+    if (typeof g.userRating === 'number' && g.userRating > 0) {
+      lastSeenRating = g.userRating;
+    }
+  }
+
+  const scoped = allForClass.filter(
+    (g) => g.endTime * 1000 >= startMs && g.endTime * 1000 <= nowMs + 60_000
+  );
 
   const white = { total: 0, wins: 0, draws: 0, losses: 0, winRate: 0 };
   const black = { total: 0, wins: 0, draws: 0, losses: 0, winRate: 0 };
@@ -478,12 +515,21 @@ export function computeTimeframeStats(
   let losses = 0;
 
   let analyzedGames = 0;
+  let totalEvaluatedMoves = 0;
   let accSum = 0;
-  let acplSum = 0;
+  let acplWeightedSum = 0;
+  let acplGamesOnlySum = 0;
+  let acplGamesOnlyCount = 0;
   let bestRating: number | null = null;
-  const isShort = timeframe === 'today' || timeframe === '24h' || timeframe === '48h';
 
-  const ratingHistory: Array<RatingPoint & { label: string }> = [];
+  const dayCounts = new Map<string, number>();
+  const rawPoints: Array<{
+    game: StoredGame;
+    d: Date;
+    dateOnly: string;
+    timeOnly: string;
+    timestampMs: number;
+  }> = [];
 
   for (const g of scoped) {
     if (g.result === 'win') wins++;
@@ -498,34 +544,55 @@ export function computeTimeframeStats(
 
     if (typeof g.userRating === 'number' && g.userRating > 0) {
       if (bestRating === null || g.userRating > bestRating) bestRating = g.userRating;
-      const d = new Date(g.endTime * 1000);
-      const label = isShort
-        ? d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-        : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', ...(timeframe === 'all' || timeframe === '1y' ? { year: '2-digit' } : {}) });
-      ratingHistory.push({
-        date: d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-        label,
-        timestamp: g.endTime,
-        rating: g.userRating,
-        timeClass: g.timeClass,
-        result: g.result,
-        opponent: g.opponentName,
-        gameId: g.id,
-      });
+      const timestampMs = g.endTime * 1000;
+      const d = new Date(timestampMs);
+      const dateOnly = d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const timeOnly = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      dayCounts.set(dateOnly, (dayCounts.get(dateOnly) ?? 0) + 1);
+      rawPoints.push({ game: g, d, dateOnly, timeOnly, timestampMs });
     }
 
-    // Strictly count accuracy ONLY for actually analyzed games (never fabricate or mix with winRate!)
+    // Strictly count accuracy & ACPL ONLY for actually analyzed games (never fabricate or mix with winRate!)
     const an = analysesByGameId.get(g.id);
     if (an && an.userSummary.movesCount > 0) {
       analyzedGames++;
+      totalEvaluatedMoves += an.userSummary.movesCount;
       accSum += an.userSummary.accuracyEstimate;
-      acplSum += an.userSummary.acpl;
-    } else if (typeof g.accuracyEstimateUser === 'number' && g.analyzed) {
+      acplWeightedSum += an.userSummary.acpl * an.userSummary.movesCount;
+    } else if (typeof g.accuracyEstimateUser === 'number' && g.analyzed && typeof g.acplUser === 'number') {
       analyzedGames++;
       accSum += g.accuracyEstimateUser;
-      acplSum += g.acplUser ?? 0;
+      acplGamesOnlySum += g.acplUser;
+      acplGamesOnlyCount++;
     }
   }
+
+  const hasMultipleGamesSameDay = Array.from(dayCounts.values()).some((c) => c > 1);
+  const ratingHistory = rawPoints.map(({ game: g, dateOnly, timeOnly, timestampMs }) => {
+    const prevR = prevRatingByGameId.get(g.id) ?? null;
+    const rating = g.userRating as number;
+    const ratingDelta = prevR !== null ? rating - prevR : null;
+    const shortDate = dateOnly.slice(0, 6);
+    const label = hasMultipleGamesSameDay || timeframe === '24h' || timeframe === '48h'
+      ? `${shortDate} ${timeOnly}`
+      : formatRatingAxisTick(timestampMs, timeframe, false);
+
+    return {
+      date: `${dateOnly} – ${timeOnly} Uhr`,
+      dateOnly,
+      timeOnly,
+      label,
+      timestamp: g.endTime,
+      timestampMs,
+      rating,
+      previousRating: prevR,
+      ratingDelta,
+      timeClass: g.timeClass,
+      result: g.result,
+      opponent: g.opponentName,
+      gameId: g.id,
+    };
+  });
 
   white.winRate = pct(white.wins, white.total);
   black.winRate = pct(black.wins, black.total);
@@ -535,6 +602,13 @@ export function computeTimeframeStats(
   const eloDelta =
     startRating !== null && endRating !== null && ratingHistory.length >= 2
       ? endRating - startRating
+      : null;
+
+  const avgAcpl =
+    totalEvaluatedMoves > 0
+      ? Math.round(acplWeightedSum / totalEvaluatedMoves)
+      : acplGamesOnlyCount > 0
+      ? Math.round(acplGamesOnlySum / acplGamesOnlyCount)
       : null;
 
   return {
@@ -552,8 +626,10 @@ export function computeTimeframeStats(
     eloDelta,
     bestRating,
     analyzedGames,
+    totalEvaluatedMoves,
     avgAccuracyEstimate: analyzedGames > 0 ? Math.round((accSum / analyzedGames) * 10) / 10 : null,
-    avgAcpl: analyzedGames > 0 ? Math.round(acplSum / analyzedGames) : null,
+    avgAcpl,
+    hasMultipleGamesSameDay,
     ratingHistory,
   };
 }

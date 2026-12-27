@@ -203,7 +203,7 @@ export function createDefaultSettings(): AppSettings {
     autoMode: 'backfill_then_watch',
     autoCheckNewGames: true,
     autoCheckIntervalMinutes: 15,
-    minimizeToTray: true,
+    minimizeToTray: false, // v2.4.0: X button completely closes the app by default!
     launchAtStartup: false,
     desktopNotifications: false,
     sidebarCollapsed: false,
@@ -645,6 +645,7 @@ export class LocalDatabase {
       .run(Date.now());
 
     // One-time safe migration of old aggressive defaults (4 threads / 1024 MB / no cpuLimitPercent)
+    // AND v2.4.0 close behavior migration (X closes app completely instead of hiding to tray!)
     const rawSettings = this.db
       .prepare(`SELECT value_json FROM kv_settings WHERE key = 'app_settings'`)
       .get() as { value_json: string } | undefined;
@@ -660,12 +661,35 @@ export class LocalDatabase {
             engineHashMb: parsed.resourceProfile === 'max' ? 512 : 128,
             quickDepth: 10,
             enableDeepPass: true,
+            minimizeToTray: false,
           };
           this.saveSettings(migrated);
         }
       } catch {
         // ignore corrupt row
       }
+    }
+
+    const closeMig = this.db
+      .prepare(`SELECT value FROM schema_meta WHERE key = 'close_behavior_v240'`)
+      .get() as { value: string } | undefined;
+    if (!closeMig) {
+      if (rawSettings) {
+        try {
+          const current = this.getSettings();
+          if (current.minimizeToTray) {
+            this.saveSettings({ ...current, minimizeToTray: false });
+          }
+        } catch {
+          // ignore
+        }
+      }
+      this.db
+        .prepare(
+          `INSERT INTO schema_meta (key, value, updated_at) VALUES ('close_behavior_v240', '1', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        )
+        .run(Date.now());
     }
   }
 
@@ -2616,7 +2640,16 @@ export class LocalDatabase {
     fs.copyFileSync(this.dbPath, destFilePath);
   }
 
+  checkpointWal(): void {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+    } catch {
+      // ignore if closing/busy
+    }
+  }
+
   close(): void {
+    this.checkpointWal();
     try {
       this.db.close();
     } catch {

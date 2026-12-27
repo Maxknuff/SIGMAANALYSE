@@ -383,6 +383,7 @@ export interface AppSettings {
   showEvalBar: boolean;
   showBestMoveArrow: boolean;
   includeVariantsByDefault: boolean;
+  favoriteOpenings?: string[];
   theme: 'system' | 'light' | 'dark';
 }
 

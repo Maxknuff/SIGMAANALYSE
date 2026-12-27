@@ -41,12 +41,52 @@ const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let shutdownCompleted = false;
 let db: LocalDatabase;
 let logger: AppLogger;
 let stockfishManager: StockfishManager;
 let queueManager: BackgroundQueueManager;
 let activeImportAbort: AbortController | null = null;
 let trainerRebuildInFlight = false;
+
+/**
+ * Controlled, guaranteed complete shutdown:
+ * aborts imports & background queue, terminates Stockfish synchronously (zero orphans!),
+ * flushes & closes SQLite, destroys tray, and exits the Windows process cleanly.
+ */
+function performCleanShutdown(reason: string): void {
+  if (shutdownCompleted) return;
+  shutdownCompleted = true;
+  isQuitting = true;
+  try {
+    logger?.info('shutdown', `Leite vollständiges Beenden ein (${reason})`);
+  } catch {
+    // ignore
+  }
+  try {
+    activeImportAbort?.abort();
+  } catch {
+    // ignore
+  }
+  try {
+    queueManager?.shutdown();
+  } catch {
+    // ignore
+  }
+  try {
+    db?.close();
+  } catch {
+    // ignore
+  }
+  try {
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function formatDiagnosticMarkdown(bundle: DiagnosticBundle): string {
   const lines = [
@@ -262,9 +302,9 @@ function updateTrayMenu(status?: BackgroundQueueStatus): void {
     },
     { type: 'separator' },
     {
-      label: 'Vollständig beenden',
+      label: 'Programm vollständig beenden',
       click: () => {
-        isQuitting = true;
+        performCleanShutdown('tray_menu');
         app.quit();
       },
     },
@@ -325,7 +365,15 @@ function createWindow(): void {
     if (!isQuitting && settings.minimizeToTray) {
       evt.preventDefault();
       mainWindow?.hide();
+      return;
     }
+    // Default v2.4.0: clicking X ALWAYS performs a complete, clean shutdown!
+    isQuitting = true;
+    performCleanShutdown('window_close_x');
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   if (DEV_SERVER_URL) {
@@ -1240,14 +1288,24 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
-    isQuitting = true;
-    queueManager?.shutdown();
-    db?.close();
+    performCleanShutdown('before_quit');
   });
 
   app.on('window-all-closed', () => {
-    if (isQuitting) {
+    const minimizeOptIn = (() => {
+      try {
+        return db?.getSettings().minimizeToTray;
+      } catch {
+        return false;
+      }
+    })();
+    if (isQuitting || !minimizeOptIn) {
+      performCleanShutdown('window_all_closed');
       app.quit();
+      // Hard safety net so no stray timer/socket can ever keep the Windows process alive!
+      setTimeout(() => {
+        process.exit(0);
+      }, 600).unref();
     }
   });
 }

@@ -2,6 +2,37 @@
 
 Alle wesentlichen Änderungen an **SIGMA-ANALYSE** (`Maxknuff/SIGMAANALYSE`) werden hier versioniert dokumentiert.
 
+## [2.4.0] — 2026-12-27
+
+### Behoben (Vollständiges Schließen & Zeitraumfilter)
+- **Vollständiges Beenden beim Klick auf `X`**:
+  - Bisher versteckte das Schließen-Event das Fenster lediglich in den System-Tray (`minimizeToTray: true`).
+  - Neuer Standard ist **`minimizeToTray: false`** (inkl. einmaliger Migration `close_behavior_v240` für bestehende Installationen; optional weiterhin explizit in den Einstellungen reaktivierbar).
+  - Neuer idempotenter `performCleanShutdown()`-Ablauf: bricht Import/Sync ab, stoppt Timer und Warteschlange, sendet `quit` + zerstört Stdio-Pipes + terminiert Stockfish-Prozessbaum auf Windows (`taskkill /T /F`), führt `PRAGMA wal_checkpoint(TRUNCATE)` aus, schließt SQLite sauber, zerstört Tray und beendet den Windows-Prozess vollständig (inkl. `600 ms` Sicherheitsnetz).
+  - Tray-Menüeintrag eindeutig umbenannt in **„Programm vollständig beenden“**.
+- **Doppelten Zeitraumfilter „Heute“ entfernt**:
+  - Einziger kurzfristiger Zeitraumfilter ist nun der gleitende Filter **„Letzte 24 Stunden“** (`now - 24h`) neben `48h`, `7 Tage`, `1 Monat`, `6 Monate`, `1 Jahr` und `Alle Partien`.
+
+### Verbessert (Rating-Diagramme, CP/ACPL & Eröffnungen)
+- **Echte Zeitachse & Uhrzeiten in Rating-Diagrammen**:
+  - Mehrere Partien am selben Tag werden nicht mehr zusammengefasst oder gleichmäßig gestreckt, sondern über `timestampMs` (`scale="time"`) in ihren echten zeitlichen Abständen dargestellt.
+  - Achsenbeschriftung und Tooltip zeigen Datum, genaue **Uhrzeit** (lokale Zeitzone), Rating vor der Partie, Rating nach der Partie, Rating-Veränderung (`Δ`), Gegner und Ergebnis.
+- **Fachlich korrekte & verständliche CP-/ACPL-Anzeige**:
+  - ACPL (Average Centipawn Loss) wird ausschließlich aus eigenen analysierten Zügen berechnet und konsequent in **`CP`** (nicht `%`) mit Bauernwert-Einordnung (`≈ X,XX Bauernwerte Verlust/Zug`) und Tooltip-Erklärung angezeigt — klar getrennt von der **Genauigkeit (`%`)**.
+  - Neue KPI-Karte **„Ø Verlust (ACPL)“** auf der Statistikseite; einheitliche Anzeige auch im Dashboard und in der Einzelpartieansicht.
+- **Kompakter Eröffnungsbereich**:
+  - Startet nun mit den **Top 8 tatsächlich gespielten Eröffnungen** (Tabs: `Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit dauerhaft gespeicherten ★-Favoriten).
+  - Optionales Aufklappen auf alle eigenen Eröffnungen (`Alle meine Eröffnungen anzeigen`) und eingeklapptes Theorie-Nachschlagewerk. Alle deutschen Erklärungen und das interaktive Beispielbrett bleiben vollständig erhalten.
+
+### Dokumentation
+- **Professionelles GitHub-`README.md`** mit Badges, Inhaltsverzeichnis, Feature-Übersicht, Installations-/Update-Anleitung, Systemvoraussetzungen, Datenschutz-Pfaden, Fehlerbehebung, Lizenzen und Screenshot-Ordner (`docs/screenshots/README.md`).
+
+### Tests
+- `tests/v220Features.test.ts` auf gleitenden `24h`-Filter aktualisiert.
+- Neue Testsuite `tests/v240Polish.test.ts` (Standard-Shutdown & Legacy-Migration, mehrfache Partien am selben Tag mit echten Zeitstempeln & Deltas, gewichtete `avgAcpl` in CP getrennt von Genauigkeit `%`, persistierte Eröffnungsfavoriten).
+
+---
+
 ## [2.3.0] — 2026-12-27
 
 ### Behoben (Stabilität & Absturzsicherheit)

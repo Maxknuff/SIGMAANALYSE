@@ -989,9 +989,14 @@ export class BackgroundQueueManager {
   }
 
   shutdown(): void {
+    this.paused = true;
+    this.autoRestartBlocked = true;
     this.stopAutoWatchTimer();
     this.stopEngineCpuMonitor();
-    if (this.liveIdleTimer) clearTimeout(this.liveIdleTimer);
+    if (this.liveIdleTimer) {
+      clearTimeout(this.liveIdleTimer);
+      this.liveIdleTimer = null;
+    }
     this.syncAbort?.abort();
     this.currentAbort?.abort();
     if (this.currentGameId && this.currentProfile) {
@@ -1001,9 +1006,9 @@ export class BackgroundQueueManager {
         // ignore
       }
     }
-    this.engine?.stopAndKill();
+    this.engine?.stopAndKill(true);
     this.engine = null;
-    this.liveEngine?.stopAndKill();
+    this.liveEngine?.stopAndKill(true);
     this.liveEngine = null;
   }
 }

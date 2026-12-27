@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.3.0`** (veröffentlicht als GitHub-Release **`v2.3.0`** inkl. beider Windows-EXEs, Tag auf Commit `0c0e5bd`)
-- **Aktueller Entwicklungsstand:** **`v2.3.0` vollständig abgeschlossen, getestet (`30/30`), live getestet (`877/877`), smoke-getestet und auf GitHub Releases veröffentlicht.**
-- **Letzte Aktualisierung:** `2026-12-27T19:52+01:00`
-- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.3.0`.
+- **Aktuelle Programmversion:** **`2.4.0`** (Build & Release `v2.4.0` in Vorbereitung; vorheriges Release: **`v2.3.0`**, Tag `0c0e5bd`)
+- **Aktueller Entwicklungsstand:** **`v2.4.0` Code, Tests (`34/34`), Lint, Typecheck & Produktions-Build erfolgreich — Windows-EXEs & realer Shutdown-Smoke-Test folgen.**
+- **Letzte Aktualisierung:** `2026-12-27T20:20+01:00`
+- **Aktuell bearbeiteter Bereich:** `REL-005` — Windows-EXEs bauen, vollständigen Prozess-Shutdown beim Klick auf `X` testen und Release `v2.4.0` veröffentlichen.
 
 ---
 
@@ -22,15 +22,17 @@
 | **Kontrolliertes Limit-Eingabefeld** | `[x] DONE` | Standard „Alle verfügbaren Partien“, optionales begrenztes Limit (`1000`/`2000`/etc.) ohne Zurückspringen auf `0` |
 | **Stockfish-19-Integration & CPU-Drosselung** | `[x] DONE` | Nativer Auto-Installer (`98,3 MB`), UCI-Diagnose, `1 Thread`, `128 MB`, `PRIORITY_LOW`, Duty-Cycle-Limit `10 %` |
 | **Top-10-Analyselogik & Brilliant-Erkennung** | `[x] DONE` | P1 neueste Partie, P2 restliche 9 (`MultiPV ≥ 2`), ältere Analysen bleiben erhalten |
-| **Statistiken & Rating-Zeiträume** | `[x] DONE` | Rapid/Blitz/Bullet getrennt, 8 Filter (`Heute`/`24h`/`48h`/`7T`/`1M`/`6M`/`1J`/`Alle`), Elo-Zuwachs & ehrliche Analyseabdeckung über **alle** importierten Partien |
-| **Sidebar, Suche, Glocke & Teilen** | `[x] DONE` | Einklappbar, SQLite-Gegnersuche, Profil-Menü, Brilliant-Glocke, HTML/PGN/PDF-Einzelpartie-Export |
-| **Feedback & Diagnose (`/feedback`)** | `[x] DONE` | 9 Kategorien, automatische Diagnosedaten + Logs, Username-Schwärzung (`PLAYER_REDACTED`), Vorschau & Bestätigung, ZIP/JSON/Markdown-Export, Verlauf & Ergebnis-Import |
-| **Release v2.3.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`105,79 MB`), Portable (`95,79 MB`), Smoke-Test bestanden, Release `v2.3.0` online |
+| **Statistiken & Rating-Zeiträume** | `[x] DONE` | Rapid/Blitz/Bullet getrennt, 7 gleitende Filter (`24h`/`48h`/`7T`/`1M`/`6M`/`1J`/`Alle` — doppeltes `Heute` entfernt), echte Zeitachse mit Uhrzeiten & Deltas |
+| **CP-/ACPL-Anzeige & Erklärungen** | `[x] DONE` | Gewichteter ACPL konsequent in `CP` (mit Bauernwert-Einordnung & Tooltips), klar getrennt von Genauigkeit (`%`) |
+| **Kompakte Eröffnungen** | `[x] DONE` | Top 8 tatsächlich gespielte Eröffnungen, Tabs (`Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit ★), Theorie-Regal einklappbar |
+| **Vollständiges Schließen über `X`** | `[~] IN_PROGRESS` | Code umgesetzt (`minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `taskkill /T /F`, WAL-Checkpoint); EXE-Shutdown-Test folgt |
+| **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
+| **Release v2.4.0 (EXE + GitHub-Release)** | `[~] IN_PROGRESS` | Tests (`34/34`), Lint, Typecheck & Build grün; `dist:win`, Shutdown-Smoke-Test & Release-Upload folgen |
 
 ---
 
 ## Aktuelle Aufgabe
-- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`REL-004`** (`[x] DONE`) — Windows-Installer & Portable EXE **`v2.3.0`** gebaut, smoke-getestet und auf GitHub Releases veröffentlicht.
+- **`APP-001`–`APP-003` & `REL-005` (`[~] IN_PROGRESS`)**: `v2.4.0` committen, Windows-Installer & Portable EXE bauen, vollständigen Prozess-Shutdown inkl. Stockfish-Cleanup & DB-Erhalt smoke-testen und GitHub-Release `v2.4.0` veröffentlichen.
 
 ---
 

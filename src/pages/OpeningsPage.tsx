@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import {
   AlertCircle,
-  ArrowDownRight,
-  ArrowUpRight,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ChevronsLeft,
   ChevronsRight,
+  Star,
   X,
 } from 'lucide-react';
 import { useDesktop } from '@/components/providers/DesktopProvider';
@@ -19,7 +20,7 @@ import type { OpeningStatRow } from '@/lib/stats/analytics';
 import { findEncyclopediaEntry, OPENING_ENCYCLOPEDIA } from '@/lib/openings/openingEncyclopedia';
 import type { OpeningDetailSummary, PlayerColor } from '@/types/chess';
 
-const MIN_SAMPLE = 5;
+const COMPACT_LIMIT = 8;
 
 interface ExampleStep {
   ply: number;
@@ -66,8 +67,10 @@ function explainMoveFallback(ply: number, san: string): string {
 }
 
 export const OpeningsPage: React.FC = () => {
-  const { hydrated, settings } = useDesktop();
-  const [colorFilter, setColorFilter] = useState<'both' | PlayerColor>('both');
+  const { hydrated, settings, updateSettings, games } = useDesktop();
+  const [viewTab, setViewTab] = useState<'frequent' | 'white' | 'black' | 'recent' | 'favorites'>('frequent');
+  const [showAll, setShowAll] = useState(false);
+  const [showTheoryShelf, setShowTheoryShelf] = useState(false);
   const [rows, setRows] = useState<OpeningStatRow[]>([]);
   const [loadingRows, setLoadingRows] = useState(false);
 
@@ -76,6 +79,34 @@ export const OpeningsPage: React.FC = () => {
   const [detailData, setDetailData] = useState<OpeningDetailSummary | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [examplePly, setExamplePly] = useState<number>(0);
+
+  const colorFilter: 'both' | PlayerColor =
+    viewTab === 'white' ? 'white' : viewTab === 'black' ? 'black' : 'both';
+
+  const favoriteKeys = useMemo(
+    () => new Set(settings.favoriteOpenings ?? []),
+    [settings.favoriteOpenings]
+  );
+
+  const toggleFavorite = (key: string, evt: React.MouseEvent) => {
+    evt.stopPropagation();
+    const next = new Set(favoriteKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    void updateSettings({ favoriteOpenings: Array.from(next) });
+  };
+
+  // Precompute latest played timestamp per opening key for "Kürzlich" sorting
+  const latestPlayedMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of games) {
+      if (!g.isStandardVariant) continue;
+      const key = `${g.eco}|${g.openingName || 'Unbekannte Eröffnung'}`;
+      const prev = map.get(key) ?? 0;
+      if (g.endTime > prev) map.set(key, g.endTime);
+    }
+    return map;
+  }, [games]);
 
   // Fast persistent SQLite-cached opening statistics
   useEffect(() => {
@@ -95,9 +126,22 @@ export const OpeningsPage: React.FC = () => {
     };
   }, [settings.username, colorFilter]);
 
-  const ranked = useMemo(() => rows.filter((r) => !r.smallSample), [rows]);
-  const best = useMemo(() => [...ranked].sort((a, b) => b.scoreRate - a.scoreRate).slice(0, 3), [ranked]);
-  const tough = useMemo(() => [...ranked].sort((a, b) => a.scoreRate - b.scoreRate).slice(0, 3), [ranked]);
+  const sortedRows = useMemo(() => {
+    let list = [...rows];
+    if (viewTab === 'favorites') {
+      list = list.filter((r) => favoriteKeys.has(r.key));
+    } else if (viewTab === 'recent') {
+      list.sort((a, b) => (latestPlayedMap.get(b.key) ?? 0) - (latestPlayedMap.get(a.key) ?? 0));
+    } else {
+      list.sort((a, b) => b.games - a.games || b.scoreRate - a.scoreRate);
+    }
+    return list;
+  }, [rows, viewTab, favoriteKeys, latestPlayedMap]);
+
+  const displayedRows = useMemo(
+    () => (showAll || viewTab === 'favorites' ? sortedRows : sortedRows.slice(0, COMPACT_LIMIT)),
+    [sortedRows, showAll, viewTab]
+  );
 
   const activeEntry = useMemo(() => {
     if (selectedLibraryId) {
@@ -153,23 +197,28 @@ export const OpeningsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Eröffnungen & Lexikon</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Meine Eröffnungen</h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Gecachte Statistiken & interaktive Theoriebeispiele mit Zug-für-Zug-Navigation (getrennt von deinen eigenen Partien).
+            Kompakter Lernbereich für deine tatsächlich gespielten Eröffnungen — klicke eine Eröffnung für Erklärung & Beispielzüge.
           </p>
         </div>
-        <div className="flex gap-1 rounded-full bg-slate-900/6 p-1 text-xs dark:bg-white/10">
+        <div className="flex flex-wrap gap-1 rounded-full bg-slate-900/6 p-1 text-xs dark:bg-white/10">
           {[
-            { val: 'both' as const, label: 'Beide' },
+            { val: 'frequent' as const, label: 'Häufigste' },
             { val: 'white' as const, label: 'Weiß' },
             { val: 'black' as const, label: 'Schwarz' },
+            { val: 'recent' as const, label: 'Kürzlich' },
+            { val: 'favorites' as const, label: `Favoriten (${favoriteKeys.size})` },
           ].map((o) => (
             <button
               key={o.val}
               type="button"
-              onClick={() => setColorFilter(o.val)}
-              className={`rounded-full px-3.5 py-1.5 font-semibold ${
-                colorFilter === o.val
+              onClick={() => {
+                setViewTab(o.val);
+                setShowAll(false);
+              }}
+              className={`rounded-full px-3 py-1.5 font-semibold transition ${
+                viewTab === o.val
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
                   : 'text-[var(--text-secondary)]'
               }`}
@@ -180,151 +229,149 @@ export const OpeningsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Best & Tough */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="glass-panel rounded-3xl p-5">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
-            <ArrowUpRight className="h-4 w-4 text-emerald-600" />
-            Stärkste Eröffnungen (≥ {MIN_SAMPLE} Partien)
-          </div>
-          {best.length === 0 ? (
-            <p className="text-xs text-[var(--text-secondary)]">
-              {loadingRows ? 'Lade…' : `Noch keine Eröffnung mit ≥ ${MIN_SAMPLE} Partien.`}
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {best.map((o) => (
-                <button
-                  key={o.key}
-                  type="button"
-                  onClick={() => { setSelectedLibraryId(null); setSelectedRow(o); }}
-                  className="flex w-full items-center justify-between rounded-2xl bg-emerald-500/8 px-3.5 py-2.5 text-left text-xs hover:bg-emerald-500/14"
-                >
-                  <div className="min-w-0 pr-3">
-                    <div className="truncate font-semibold">{o.openingName}</div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      {o.eco} · {o.games} Partien · Ø Rating {o.avgUserRating ?? '—'}
-                    </div>
-                  </div>
-                  <span className="font-bold text-emerald-700 dark:text-emerald-300">{o.scoreRate.toFixed(1)}%</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="glass-panel rounded-3xl p-5">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
-            <ArrowDownRight className="h-4 w-4 text-rose-600" />
-            Schwierige Eröffnungen (≥ {MIN_SAMPLE} Partien)
-          </div>
-          {tough.length === 0 ? (
-            <p className="text-xs text-[var(--text-secondary)]">
-              {loadingRows ? 'Lade…' : 'Keine ausreichende Stichprobe vorhanden.'}
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {tough.map((o) => (
-                <button
-                  key={o.key}
-                  type="button"
-                  onClick={() => { setSelectedLibraryId(null); setSelectedRow(o); }}
-                  className="flex w-full items-center justify-between rounded-2xl bg-rose-500/8 px-3.5 py-2.5 text-left text-xs hover:bg-rose-500/14"
-                >
-                  <div className="min-w-0 pr-3">
-                    <div className="truncate font-semibold">{o.openingName}</div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      {o.eco} · {o.games} Partien · {o.commonMistakeCount} Eröffnungsfehler
-                    </div>
-                  </div>
-                  <span className="font-bold text-rose-700 dark:text-rose-300">{o.scoreRate.toFixed(1)}%</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Personal Openings Table */}
+      {/* Compact Personal Openings List */}
       <div className="glass-panel overflow-hidden rounded-3xl">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <BookOpen className="h-4 w-4 text-sky-600" />
-            Deine gespielten Eröffnungen ({rows.length})
+            <span>
+              {viewTab === 'favorites'
+                ? 'Deine Favoriten'
+                : showAll
+                ? `Alle deine Eröffnungen (${sortedRows.length})`
+                : `Top ${Math.min(COMPACT_LIMIT, sortedRows.length)} von ${sortedRows.length} gespielten Eröffnungen`}
+            </span>
           </div>
           <Link to="/training" className="text-xs font-semibold text-[var(--accent)] hover:underline">
             Im Training üben →
           </Link>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-900/3 text-[11px] font-semibold uppercase text-[var(--text-secondary)] dark:bg-white/4">
-              <tr>
-                <th className="px-4 py-3">ECO</th>
-                <th className="px-4 py-3">Eröffnung (klicken für Beispiel & Erklärung)</th>
-                <th className="px-4 py-3">Partien</th>
-                <th className="px-4 py-3">Bilanz</th>
-                <th className="px-4 py-3">Punktequote</th>
-                <th className="px-4 py-3">Ø Rating</th>
-                <th className="px-4 py-3">Ø ACPL</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {rows.map((r) => {
-                const hasGuide = Boolean(findEncyclopediaEntry(r.eco, r.openingName));
-                return (
-                  <tr
-                    key={r.key}
-                    onClick={() => { setSelectedLibraryId(null); setSelectedRow(r); }}
-                    className="cursor-pointer hover:bg-sky-500/6 transition"
-                  >
-                    <td className="px-4 py-3 font-mono text-[11px] text-[var(--text-secondary)]">{r.eco}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold hover:text-[var(--accent)]">{r.openingName}</span>
-                        {hasGuide && (
-                          <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                            Beispiel & Guide
-                          </span>
-                        )}
-                        {r.smallSample && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
-                            <AlertCircle className="h-2.5 w-2.5" /> Kleine Stichprobe
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 font-semibold">{r.games}</td>
-                    <td className="px-4 py-3 text-[var(--text-secondary)]">{r.wins}S · {r.draws}R · {r.losses}N</td>
-                    <td className="px-4 py-3 font-semibold">{r.scoreRate.toFixed(1)}%</td>
-                    <td className="px-4 py-3 font-mono text-[var(--text-secondary)]">{r.avgUserRating ?? '—'}</td>
-                    <td className="px-4 py-3 font-mono text-[var(--text-secondary)]">{r.avgAcpl !== null ? `${r.avgAcpl} cp` : '—'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+
+        {loadingRows && rows.length === 0 ? (
+          <p className="p-8 text-center text-xs text-[var(--text-secondary)]">Lade deine Eröffnungen…</p>
+        ) : displayedRows.length === 0 ? (
+          <p className="p-8 text-center text-xs text-[var(--text-secondary)]">
+            {viewTab === 'favorites'
+              ? 'Noch keine Favoriten markiert — klicke auf das Stern-Symbol neben einer Eröffnung.'
+              : 'Keine gespielten Eröffnungen in dieser Ansicht gefunden.'}
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-900/3 text-[11px] font-semibold uppercase text-[var(--text-secondary)] dark:bg-white/4">
+                <tr>
+                  <th className="w-10 px-3 py-3 text-center">★</th>
+                  <th className="px-4 py-3">Eröffnung</th>
+                  <th className="px-4 py-3">Farbe</th>
+                  <th className="px-4 py-3">Partien</th>
+                  <th className="px-4 py-3">Gewinnquote</th>
+                  <th className="px-4 py-3" title="Durchschnittlicher Centipawn-Verlust pro eigenem Zug (100 CP ≈ 1 Bauer)">Ø ACPL (CP)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {displayedRows.map((r) => {
+                  const hasGuide = Boolean(findEncyclopediaEntry(r.eco, r.openingName));
+                  const isFav = favoriteKeys.has(r.key);
+                  return (
+                    <tr
+                      key={r.key}
+                      onClick={() => { setSelectedLibraryId(null); setSelectedRow(r); }}
+                      className="cursor-pointer hover:bg-sky-500/6 transition"
+                    >
+                      <td className="px-3 py-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleFavorite(r.key, e)}
+                          title={isFav ? 'Aus Favoriten entfernen' : 'Als Favorit merken'}
+                          className={`rounded-lg p-1 transition ${
+                            isFav ? 'text-amber-500' : 'text-slate-400 hover:text-amber-500'
+                          }`}
+                        >
+                          <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-current' : ''}`} />
+                        </button>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold hover:text-[var(--accent)]">{r.openingName}</span>
+                          <span className="font-mono text-[10px] text-[var(--text-secondary)]">{r.eco}</span>
+                          {hasGuide && (
+                            <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                              Guide
+                            </span>
+                          )}
+                          {r.smallSample && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                              <AlertCircle className="h-2.5 w-2.5" /> Wenige Partien
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-[var(--text-secondary)]">
+                        {colorFilter === 'white' ? 'Weiß' : colorFilter === 'black' ? 'Schwarz' : 'Beide'}
+                      </td>
+                      <td className="px-4 py-2.5 font-semibold">
+                        {r.games} <span className="font-normal text-[10px] text-[var(--text-secondary)]">({r.wins}S/{r.draws}R/{r.losses}N)</span>
+                      </td>
+                      <td className="px-4 py-2.5 font-semibold">{r.scoreRate.toFixed(1)} %</td>
+                      <td className="px-4 py-2.5 font-mono text-[var(--text-secondary)]">
+                        {r.avgAcpl !== null ? `${r.avgAcpl} CP` : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {viewTab !== 'favorites' && sortedRows.length > COMPACT_LIMIT && (
+          <div className="border-t border-[var(--border-subtle)] p-3 text-center">
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="glass-pill inline-flex items-center gap-1.5 rounded-2xl px-4 py-1.5 text-xs font-semibold"
+            >
+              {showAll ? (
+                <>
+                  <ChevronUp className="h-3.5 w-3.5" /> Kompakte Ansicht (Top {COMPACT_LIMIT})
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3.5 w-3.5" /> Alle meine Eröffnungen anzeigen ({sortedRows.length})
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Encyclopedia Shelf */}
-      <section className="glass-panel rounded-3xl p-5 space-y-3">
-        <h2 className="text-sm font-semibold">Eröffnungslexikon (Allgemeine Theoriebeispiele)</h2>
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          {OPENING_ENCYCLOPEDIA.map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              onClick={() => { setSelectedRow(null); setSelectedLibraryId(entry.id); }}
-              className="rounded-2xl border border-[var(--border-subtle)] bg-white/55 p-3 text-left text-xs transition hover:border-sky-400/55 dark:bg-slate-900/50"
-            >
-              <div className="font-semibold">{entry.title}</div>
-              <div className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                {entry.movesSan.join(' ')}
-              </div>
-            </button>
-          ))}
-        </div>
+      {/* Collapsible Theory Reference Shelf (secondary, never dominates!) */}
+      <section className="glass-panel rounded-3xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowTheoryShelf((v) => !v)}
+          className="flex w-full items-center justify-between px-5 py-3.5 text-left text-xs font-semibold hover:bg-slate-900/3 dark:hover:bg-white/4"
+        >
+          <span>Theorie-Beispielbibliothek anzeigen ({OPENING_ENCYCLOPEDIA.length} Grundlagen-Eröffnungen)</span>
+          {showTheoryShelf ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+        {showTheoryShelf && (
+          <div className="grid gap-2.5 border-t border-[var(--border-subtle)] p-5 sm:grid-cols-2 lg:grid-cols-4">
+            {OPENING_ENCYCLOPEDIA.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => { setSelectedRow(null); setSelectedLibraryId(entry.id); }}
+                className="rounded-2xl border border-[var(--border-subtle)] bg-white/55 p-3 text-left text-xs transition hover:border-sky-400/55 dark:bg-slate-900/50"
+              >
+                <div className="font-semibold">{entry.title}</div>
+                <div className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                  {entry.movesSan.join(' ')}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Detail Modal with Interactive Step-by-Step Board */}

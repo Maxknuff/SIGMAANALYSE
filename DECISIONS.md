@@ -41,3 +41,14 @@ Dieses Protokoll dokumentiert größere Richtungsänderungen, damit keine veralt
 - **Grund:** Einzelne Archiv-Fehler (z. B. HTTP `500`/`502`/`429`) oder Prozessabbrüche ließen den Import abbrechen, ohne den Fortschritt pro Archiv/Block nachvollziehbar zu persistieren. Gleichzeitig fehlte ein lokales, datenschutzfreundliches Feedback- & Diagnosetool.
 - **Neue Lösung:** SQLite-Schema `v5` (`import_archives`, `import_errors`, `import_state`, `feedback_reports`), Block-Checkpoints nach jedem 9er-Block mit `mode: 'resume'`, `autoRestartBlocked`-Stoppflag bei „Alle Hintergrundaufgaben abbrechen“, globaler Crash-Logger (`logs/sigma-analyse.log`) sowie reiner Pure-TS-ZIP-Writer (`electron/zipBuilder.ts`) ohne zusätzliche npm-Abhängigkeiten.
 - **Status:** Aktiv seit `v2.3.0`.
+
+## DEC-008: Klick auf `X` beendet die Anwendung standardmäßig vollständig (`APP-001`)
+- **Ersetzt:** Früheres Standardverhalten `minimizeToTray: true` (Fenster wurde beim Klick auf `X` lediglich versteckt).
+- **Grund:** Nutzer erwarten, dass die Anwendung über das `X` zuverlässig vollständig beendet wird (keine laufenden Hintergrund- oder Stockfish-Prozesse), u. a. um Updates problemlos installieren zu können.
+- **Neue Lösung:** Standardwert `minimizeToTray: false` inkl. einmaliger Migration `close_behavior_v240` für Bestandsinstallationen (explizites erneutes Aktivieren in den Einstellungen bleibt möglich). `performCleanShutdown()` stoppt Warteschlange/Timer/Import, beendet Stockfish (inkl. `taskkill /T /F` auf Windows), checkpointet & schließt SQLite, zerstört den Tray und beendet den Prozess vollständig.
+- **Status:** Aktiv seit `v2.4.0`.
+
+## DEC-009: Nur „Letzte 24 Stunden“ statt doppeltem „Heute“-Filter (`DASH-001`)
+- **Ersetzt:** Separater Zeitraumfilter `'today'` neben `'24h'`.
+- **Grund:** Vermeidet Überschneidung/Verwirrung; der gleitende Filter **„Letzte 24 Stunden“** (`now - 24h`) liefert konsistent die jüngste Aktivität unabhängig von Mitternacht.
+- **Status:** Aktiv seit `v2.4.0`.

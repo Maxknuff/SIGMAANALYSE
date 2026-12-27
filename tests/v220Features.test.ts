@@ -123,11 +123,11 @@ describe('SIGMA-ANALYSE v2.2.0 features', () => {
     }
   });
 
-  it('distinguishes Today vs 24h, computes exact Elo delta, and counts accuracy strictly over analyzed games', () => {
+  it('filters rolling 24h window, computes exact Elo delta, and counts accuracy strictly over analyzed games', () => {
     // Anchor at local 2026-12-27 14:00:00
     const now = new Date(2026, 11, 27, 14, 0, 0, 0).getTime();
     const todayMorning = Math.floor(new Date(2026, 11, 27, 9, 0, 0, 0).getTime() / 1000);
-    const yesterdayEvening = Math.floor(new Date(2026, 11, 26, 20, 0, 0, 0).getTime() / 1000); // within 24h, NOT today!
+    const yesterdayEvening = Math.floor(new Date(2026, 11, 26, 20, 0, 0, 0).getTime() / 1000); // within rolling 24h!
     const lastWeek = Math.floor(new Date(2026, 11, 21, 12, 0, 0, 0).getTime() / 1000);
 
     const g1 = makeGame(1, 'hero', 'A', lastWeek, 1200, 'win', 'rapid', 'white');
@@ -161,18 +161,19 @@ describe('SIGMA-ANALYSE v2.2.0 features', () => {
     };
 
     const aMap = new Map([[g3.id, analysisG3]]);
-    const todayStats = computeTimeframeStats([g1, g2, g3, gBlitz], aMap, 'rapid', 'today', now);
     const h24Stats = computeTimeframeStats([g1, g2, g3, gBlitz], aMap, 'rapid', '24h', now);
     const allStats = computeTimeframeStats([g1, g2, g3, gBlitz], aMap, 'rapid', 'all', now);
 
-    expect(todayStats.totalGames).toBe(1);
+    // Rolling 24h includes yesterdayEvening (18h ago) AND todayMorning (5h ago), excludes lastWeek
     expect(h24Stats.totalGames).toBe(2);
     expect(h24Stats.eloDelta).toBe(40); // 1290 - 1250
     expect(allStats.totalGames).toBe(3);
     expect(allStats.eloDelta).toBe(90); // 1290 - 1200
-    // Accuracy MUST only count the 1 analyzed game (g3 = 92.4%), NOT average with unanalyzed games!
+    // Accuracy & ACPL MUST only count the 1 analyzed game (g3 = 92.4% / 15 CP), NOT average with unanalyzed games!
     expect(allStats.analyzedGames).toBe(1);
     expect(allStats.avgAccuracyEstimate).toBe(92.4);
+    expect(allStats.avgAcpl).toBe(15);
+    expect(allStats.totalEvaluatedMoves).toBe(3);
   });
 
   it('exports privacy-safe standalone interactive HTML and annotated PGN for a single game', () => {

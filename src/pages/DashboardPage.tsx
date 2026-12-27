@@ -28,6 +28,7 @@ import {
   computeOverallStats,
   computeQualityStats,
   computeTimeframeStats,
+  formatRatingAxisTick,
   type TimeframeKey,
 } from '@/lib/stats/analytics';
 import type { TimeClass } from '@/types/chess';
@@ -289,19 +290,49 @@ export const DashboardPage: React.FC = () => {
             {ratingHistory.length >= 2 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={ratingHistory} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={28} />
+                  <XAxis
+                    dataKey="timestampMs"
+                    type="number"
+                    scale="time"
+                    domain={['dataMin', 'dataMax']}
+                    tickFormatter={(v: number) =>
+                      formatRatingAxisTick(v, ratingTimeframe, tfStats.hasMultipleGamesSameDay)
+                    }
+                    tick={{ fontSize: 10, fill: '#64748b' }}
+                    axisLine={false}
+                    tickLine={false}
+                    minTickGap={34}
+                  />
                   <YAxis domain={['dataMin - 25', 'dataMax + 25']} tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
                   <Tooltip
                     content={({ active, payload }) => {
                       if (!active || !payload?.length) return null;
                       const p = payload[0].payload;
+                      const deltaStr =
+                        typeof p.ratingDelta === 'number'
+                          ? p.ratingDelta > 0
+                            ? `+${p.ratingDelta}`
+                            : `${p.ratingDelta}`
+                          : null;
                       return (
-                        <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900/95">
+                        <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900/95 space-y-0.5">
                           <div className="font-semibold">{p.date}</div>
-                          <div className="mt-0.5 text-[var(--text-secondary)]">
+                          <div className="text-[var(--text-secondary)]">
                             Rating: <strong className="text-[var(--text-primary)]">{p.rating}</strong>
+                            {deltaStr && (
+                              <span className={`ml-1.5 font-mono font-bold ${p.ratingDelta >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                ({deltaStr})
+                              </span>
+                            )}
                           </div>
-                          <div className="text-[var(--text-secondary)]">vs. {p.opponent}</div>
+                          {typeof p.previousRating === 'number' && (
+                            <div className="text-[10px] text-[var(--text-secondary)]">
+                              Vorherige Partie: {p.previousRating}
+                            </div>
+                          )}
+                          <div className="text-[var(--text-secondary)]">
+                            vs. {p.opponent} ({p.result === 'win' ? 'Sieg' : p.result === 'loss' ? 'Niederlage' : 'Remis'})
+                          </div>
                         </div>
                       );
                     }}
@@ -432,10 +463,22 @@ export const DashboardPage: React.FC = () => {
             <div className="rounded-2xl bg-slate-900/5 p-3.5 dark:bg-white/6">
               <div className="text-[11px] text-[var(--text-secondary)]">Ø Genauigkeit (Schätzung)</div>
               <div className="mt-1 text-2xl font-bold">{quality.avgAccuracyEstimate.toFixed(1)} %</div>
+              <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                Eigenständige Prozent-Kennzahl ({quality.analyzedGames} Partien)
+              </div>
             </div>
-            <div className="rounded-2xl bg-slate-900/5 p-3.5 dark:bg-white/6">
-              <div className="text-[11px] text-[var(--text-secondary)]">Ø Verlust (ACPL)</div>
-              <div className="mt-1 text-2xl font-bold">{quality.avgAcpl} cp</div>
+            <div
+              className="rounded-2xl bg-slate-900/5 p-3.5 dark:bg-white/6"
+              title="ACPL steht für Average Centipawn Loss. Der Wert beschreibt den durchschnittlichen Bewertungsverlust deiner eigenen Züge gegenüber der Engine-Referenz. 100 CP entsprechen ungefähr einem Bauernwert."
+            >
+              <div className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                <span>Ø Bewertungsverlust (ACPL)</span>
+                <Info className="h-3 w-3 shrink-0 opacity-70" />
+              </div>
+              <div className="mt-1 text-2xl font-bold">{quality.avgAcpl} CP</div>
+              <div className="mt-0.5 text-[10px] text-[var(--text-secondary)] leading-snug">
+                ≈ {(quality.avgAcpl / 100).toFixed(2).replace('.', ',')} Bauernwerte Verlust/Zug · {quality.totalMovesAnalyzed} eigene Züge
+              </div>
             </div>
           </div>
         )}
@@ -530,8 +573,8 @@ export const DashboardPage: React.FC = () => {
                     <div className="text-sm font-bold text-sky-600">
                       {analysis.userSummary.accuracyEstimate.toFixed(1)} %
                     </div>
-                    <div className="text-[10px] text-[var(--text-secondary)]">
-                      Ø {analysis.userSummary.acpl} cp
+                    <div className="text-[10px] text-[var(--text-secondary)]" title="Durchschnittlicher Centipawn-Verlust pro eigenem Zug (100 CP ≈ 1 Bauer)">
+                      Ø {analysis.userSummary.acpl} CP
                     </div>
                   </div>
                 </Link>

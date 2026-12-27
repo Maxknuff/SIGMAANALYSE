@@ -11,7 +11,14 @@
 
 ## Dauerhafte Prozess- & Dokumentationsaufgaben (`DOC-*`)
 - [x] `DONE` **DOC-001**: Dauerhaftes Projektgedächtnis einrichten (`PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md`).
-- [x] `DONE` **DOC-002**: `CHANGELOG.md` pflegen (v2.0.0, v2.1.0, v2.2.0, v2.3.0).
+- [x] `DONE` **DOC-002**: `CHANGELOG.md` pflegen (`v2.0.0` bis `v2.4.0`).
+- [x] `DONE` **DOC-003**: Professionelles GitHub-`README.md` mit Badges, Inhaltsverzeichnis, Feature-Tabelle, Installation, Systemvoraussetzungen, Datenschutz, Fehlerbehebung & Lizenzen.
+- [x] `DONE` **DOC-004**: Screenshot-Verzeichnis (`docs/screenshots/README.md`) angelegt (ohne erfundene Bilder).
+
+## Vollständiges Schließen (`APP-*` — v2.4.0)
+- [~] `IN_PROGRESS` **APP-001**: Schließen über `X` vollständig implementieren (`minimizeToTray: false` Standard + einmalige Migration `close_behavior_v240`, `performCleanShutdown`, `process.exit(0)`-Sicherheitsnetz; Tray-Option „Programm vollständig beenden“). Code & Unit-Test fertig, EXE-Test folgt.
+- [~] `IN_PROGRESS` **APP-002**: Hintergrundprozesse, Timer, Import & SQLite (`wal_checkpoint(TRUNCATE)`) beim Beenden sauber stoppen und speichern. Code fertig, EXE-Test folgt.
+- [~] `IN_PROGRESS` **APP-003**: Keine verbleibenden Stockfish-Prozesse (`quit` + Stdio-Destroy + `taskkill /PID ... /T /F` auf Windows). Code fertig, EXE-Test folgt.
 
 ## Architektur & Datenspeicherung (`DB-*`)
 - [x] `DONE` **DB-001**: Local-First Desktop-Architektur (Electron 40 + React 19 + Vite + `node:sqlite`).
@@ -53,13 +60,18 @@
 - [-] `SUPERSEDED` **ANA-OLD-500**: Automatische Hintergrundanalyse aller 500 Partien → ersetzt durch `ANA-001`.
 - [-] `SUPERSEDED` **ANA-OLD-50-450**: Rollierendes Löschen nach 50 + automatische Kompakt-Analyse → ersetzt durch `ANA-001` / `ANA-004`.
 
-## Statistiken & Ratings (`STAT-*`)
+## Statistiken & Ratings (`STAT-*`, `DASH-*`)
 - [x] `DONE` **STAT-001**: Vollständige Rating-Historie für Rapid, Blitz, Bullet aus **allen** importierten Partien.
-- [x] `DONE` **STAT-002**: 8 Zeitraumfilter (`Heute`, `Letzte 24 Stunden`, `Letzte 48 Stunden`, `Letzte 7 Tage`, `Letzter Monat`, `Letzte 6 Monate`, `Letztes Jahr`, `Alle Partien`).
-- [x] `DONE` **STAT-003**: Saubere Trennung „Heute“ (lokale Mitternacht) vs. „Letzte 24 Stunden“.
+- [x] `DONE` **DASH-001**: Doppelten Zeitraumfilter **„Heute“** vollständig entfernt.
+- [x] `DONE` **DASH-002**: Gleitender Filter **„Letzte 24 Stunden“** (`now - 24h`) als einziger kurzfristiger Zeitraumfilter (`24h`, `48h`, `7d`, `1m`, `6m`, `1y`, `all`).
+- [x] `DONE` **DASH-003**: Uhrzeiten (`DD.MM. HH:mm`) in Rating-Diagrammen und ausführlichen Tooltips (Datum, Uhrzeit, Rating vor/nach Partie, Delta, Gegner, Ergebnis).
+- [x] `DONE` **DASH-004**: Echte zeitliche Abstände über `timestampMs` (`scale="time"`); mehrere Partien am selben Tag werden einzeln dargestellt.
+- [x] `DONE` **STAT-002**: ACPL-Berechnung geprüft — nutzt ausschließlich eigene analysierte Züge mit korrekter Perspektive (`evalMath.ts` + gewichtete Aggregation).
+- [x] `DONE` **STAT-003**: CP-Anzeigen & Einheiten korrigiert (`CP` statt `%`, Bauernwert-Einordnung & Tooltips in Dashboard, Statistiken & Einzelpartie, klar getrennt von Genauigkeit `%`).
 - [x] `DONE` **STAT-004**: Elo-Zuwachs, Start-/End-/Best-Rating, Gewinnquote, Weiß vs. Schwarz pro Zeitraum.
 - [x] `DONE` **STAT-005**: Ehrliche Genauigkeit ausschließlich aus analysierten Partien inkl. Abdeckung.
 - [x] `DONE` **STAT-006**: Eigene Seite `/statistics` + verbesserte Rating-Karte im Dashboard.
+- [-] `SUPERSEDED` **STAT-OLD-TODAY**: Separater Filter „Heute“ neben „Letzte 24 Stunden“ → entfernt in `v2.4.0` (`DASH-001`).
 
 ## Benutzeroberfläche, Benachrichtigungen, Teilen & Feedback (`UI-*`, `NOTIF-*`, `SHARE-*`, `FB-*`)
 - [x] `DONE` **UI-001**: Dark / Light / System Mode.
@@ -78,22 +90,20 @@
 - [x] `DONE` **FB-002**: Export als **ZIP** (reiner TS-Writer `electron/zipBuilder.ts`), **JSON**, **Markdown** und Zwischenablage.
 - [x] `DONE` **FB-003**: Lokaler Feedbackverlauf (`feedback_reports`) & Import strukturierter JSON-Ergebnisberichte.
 
-## Eröffnungen & Training (`OPN-*`, `TRN-*`)
+## Eröffnungen & Training (`OPN-*`, `OPEN-*`, `TRN-*`)
 - [x] `DONE` **OPN-001**: Persistenter SQLite-Cache & schnelle Details (`23,22 ms`).
-- [x] `DONE` **OPN-002**: Deutsches Eröffnungslexikon mit interaktivem Beispielbrett.
+- [x] `DONE` **OPEN-001**: Eröffnungsbereich kompakter gestaltet (Standard: Top 8 gespielte Eröffnungen, optional auf alle aufklappbar, Theorie-Regal eingeklappt).
+- [x] `DONE` **OPEN-002**: Auf tatsächlich gespielte Eröffnungen ausgerichtet (Tabs: `Häufigste`, `Weiß`, `Schwarz`, `Kürzlich`, `Favoriten` mit dauerhaft gespeicherten ★-Favoriten).
+- [x] `DONE` **OPEN-003**: Deutsche Erklärungen, Beispielvarianten und interaktives Schritt-für-Schritt-Brett vollständig erhalten.
 - [x] `DONE` **TRN-001**: Paginiertes SQL-Training (`6,71 ms`, Erhalt aller `2.340+` Positionen).
 
 ## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
-- [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler.
-- [x] `DONE` **TEST-002**: ESLint (`npm.cmd run lint`) — 0 Fehler.
-- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery- & ZIP-Tests (`npm.cmd test`) — `7/7` Dateien, **`30/30` Tests bestanden**.
+- [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler (`v2.4.0`).
+- [x] `DONE` **TEST-002**: ESLint (`npm.cmd run lint`) — 0 Fehler (`v2.4.0`).
+- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP- & v2.4.0-Tests (`npm.cmd test`) — `8/8` Dateien, **`34/34` Tests bestanden**.
 - [x] `DONE` **TEST-004**: Live-API-Benchmark (`withoutmax`, alle 12 Archive) — **`877/877`**, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB, 2. Lauf `0` Duplikate.
 - [x] `DONE` **REL-001**: GitHub-Release **`v2.1.0`** veröffentlicht.
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** gepusht (`6e6101c`).
 - [x] `DONE` **REL-003**: GitHub-Release **`v2.2.0`** veröffentlicht.
-- [x] `DONE` **REL-004**: **`v2.3.0`** committen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.3.0` setzen & als GitHub-Release veröffentlichen.
-  - [x] Commit & Push auf `origin/main` (`0c0e5bd`)
-  - [x] `npm.cmd run dist:win` (`Setup 2.3.0.exe` `110.932.972` B, `Portable-2.3.0.exe` `100.445.793` B)
-  - [x] Isolierter EXE-Smoke-Test mit Kopie der realen DB (`schema_version = 5`, `.legacy-backup`, `logs\sigma-analyse.log`, `877/877` Partien, `4.167` Karten, `39` Detailanalysen, PE-Version `2.3.0`)
-  - [x] Git-Tag `v2.3.0` gepusht (`0c0e5bd`)
-  - [x] GitHub-Release `v2.3.0` inkl. beider EXEs veröffentlicht & via `gh release view v2.3.0` verifiziert
+- [x] `DONE` **REL-004**: GitHub-Release **`v2.3.0`** veröffentlicht (`0c0e5bd`).
+- [~] `IN_PROGRESS` **REL-005**: **`v2.4.0`** committen, Windows-EXEs bauen, Shutdown-Smoke-Test ausführen, Git-Tag `v2.4.0` setzen & als GitHub-Release veröffentlichen.

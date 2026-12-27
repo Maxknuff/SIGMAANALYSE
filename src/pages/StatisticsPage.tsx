@@ -13,6 +13,7 @@ import { DesktopOnboarding } from '@/components/onboarding/DesktopOnboarding';
 import {
   TIMEFRAME_OPTIONS,
   computeTimeframeStats,
+  formatRatingAxisTick,
   type TimeframeKey,
 } from '@/lib/stats/analytics';
 
@@ -93,7 +94,7 @@ export const StatisticsPage: React.FC = () => {
       </div>
 
       {/* KPI cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
         <div className="glass-panel rounded-3xl p-4">
           <div className="text-[11px] text-[var(--text-secondary)]">Start- → End-Rating</div>
           <div className="mt-1 text-xl font-bold">
@@ -142,7 +143,24 @@ export const StatisticsPage: React.FC = () => {
           <div className="text-[10px] text-[var(--text-secondary)]">
             {stats.analyzedGames > 0
               ? `Basis: ${stats.analyzedGames} von ${stats.totalGames} Partien`
-              : 'Keine analysierten Partien im Zeitraum'}
+              : 'Keine analysierten Partien'}
+          </div>
+        </div>
+        <div
+          className="glass-panel rounded-3xl p-4"
+          title="ACPL steht für Average Centipawn Loss. Der Wert beschreibt den durchschnittlichen Bewertungsverlust deiner eigenen Züge gegenüber der Engine-Referenz. 100 CP entsprechen ungefähr einem Bauernwert."
+        >
+          <div className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+            <span>Ø Verlust (ACPL)</span>
+            <Info className="h-3 w-3 shrink-0 opacity-70" />
+          </div>
+          <div className="mt-1 text-2xl font-bold">
+            {stats.avgAcpl !== null ? `${stats.avgAcpl} CP` : '—'}
+          </div>
+          <div className="text-[10px] text-[var(--text-secondary)] leading-snug">
+            {stats.avgAcpl !== null
+              ? `≈ ${(stats.avgAcpl / 100).toFixed(2).replace('.', ',')} Bauern/Zug${stats.totalEvaluatedMoves > 0 ? ` (${stats.totalEvaluatedMoves} Züge)` : ''}`
+              : 'Keine CP-Daten im Zeitraum'}
           </div>
         </div>
       </div>
@@ -162,18 +180,46 @@ export const StatisticsPage: React.FC = () => {
           {stats.ratingHistory.length >= 2 ? (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={stats.ratingHistory} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={28} />
+                <XAxis
+                  dataKey="timestampMs"
+                  type="number"
+                  scale="time"
+                  domain={['dataMin', 'dataMax']}
+                  tickFormatter={(v: number) =>
+                    formatRatingAxisTick(v, timeframe, stats.hasMultipleGamesSameDay)
+                  }
+                  tick={{ fontSize: 10, fill: '#64748b' }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={34}
+                />
                 <YAxis domain={['dataMin - 20', 'dataMax + 20']} tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
                 <Tooltip
                   content={({ active, payload }) => {
                     if (!active || !payload?.length) return null;
                     const p = payload[0].payload;
+                    const deltaStr =
+                      typeof p.ratingDelta === 'number'
+                        ? p.ratingDelta > 0
+                          ? `+${p.ratingDelta}`
+                          : `${p.ratingDelta}`
+                        : null;
                     return (
-                      <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900/95">
+                      <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900/95 space-y-0.5">
                         <div className="font-semibold">{p.date}</div>
-                        <div className="mt-0.5 text-[var(--text-secondary)]">
+                        <div className="text-[var(--text-secondary)]">
                           Rating: <strong className="text-[var(--text-primary)]">{p.rating}</strong>
+                          {deltaStr && (
+                            <span className={`ml-1.5 font-mono font-bold ${p.ratingDelta >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                              ({deltaStr})
+                            </span>
+                          )}
                         </div>
+                        {typeof p.previousRating === 'number' && (
+                          <div className="text-[10px] text-[var(--text-secondary)]">
+                            Vorherige Partie: {p.previousRating}
+                          </div>
+                        )}
                         <div className="text-[var(--text-secondary)]">
                           vs. {p.opponent} ({p.result === 'win' ? 'Sieg' : p.result === 'loss' ? 'Niederlage' : 'Remis'})
                         </div>
@@ -200,7 +246,7 @@ export const StatisticsPage: React.FC = () => {
 
         <p className="flex items-start gap-1.5 text-[11px] text-[var(--text-secondary)]">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          Elo-Zuwachs basiert ausschließlich auf den real gespeicherten Chess.com-Partieratings (erste bis letzte Partie im Zeitraum). „Heute“ beginnt um 00:00 Uhr lokaler Zeit; „Letzte 24 Stunden“ umfasst die rollierenden letzten 24 Stunden. Die Genauigkeit ist eine eigene Stockfish-Schätzung und berücksichtigt ausschließlich tatsächlich analysierte Partien.
+          Elo-Zuwachs basiert ausschließlich auf den real gespeicherten Chess.com-Partieratings (erste bis letzte Partie im Zeitraum). „Letzte 24 Stunden“ ist ein gleitender Zeitraum bis exakt 24 Stunden zurück. ACPL (Centipawn Loss) ist ein Bewertungsverlust (100 CP ≈ 1 Bauernwert) und niemals eine Prozentzahl — die Genauigkeit (%) ist eine separate Stockfish-Schätzung über ausschließlich analysierte Partien.
         </p>
       </div>
     </div>

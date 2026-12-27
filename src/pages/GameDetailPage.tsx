@@ -531,9 +531,15 @@ export const GameDetailPage: React.FC = () => {
                         <div className="text-[11px] text-[var(--text-secondary)]">Spielqualität (Schätzung)</div>
                         <div className="text-2xl font-bold text-sky-600">{compactAnalysis.accuracyEstimate.toFixed(1)} %</div>
                       </div>
-                      <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
-                        <div className="text-[11px] text-[var(--text-secondary)]">Ø Verlust (ACPL)</div>
-                        <div className="text-2xl font-bold">{compactAnalysis.acpl} cp</div>
+                      <div
+                        className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6"
+                        title="ACPL steht für Average Centipawn Loss (100 CP ≈ 1 Bauernwert Verlust pro eigenem Zug). Keine Prozentzahl."
+                      >
+                        <div className="text-[11px] text-[var(--text-secondary)]">Ø Bewertungsverlust (ACPL)</div>
+                        <div className="text-2xl font-bold">{compactAnalysis.acpl} CP</div>
+                        <div className="text-[10px] text-[var(--text-secondary)]">
+                          ≈ {(compactAnalysis.acpl / 100).toFixed(2).replace('.', ',')} Bauern/Zug
+                        </div>
                       </div>
                       <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
                         <div className="text-[11px] text-[var(--text-secondary)]">Gute Züge oder besser</div>
@@ -633,9 +639,15 @@ export const GameDetailPage: React.FC = () => {
                             <div className="text-[11px] text-[var(--text-secondary)]">Genauigkeit (Schätzung)</div>
                             <div className="text-2xl font-bold text-sky-600">{activeSummary.accuracyEstimate.toFixed(1)} %</div>
                           </div>
-                          <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
-                            <div className="text-[11px] text-[var(--text-secondary)]">Ø Verlust (ACPL)</div>
-                            <div className="text-2xl font-bold">{activeSummary.acpl} cp</div>
+                          <div
+                            className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6"
+                            title="ACPL steht für Average Centipawn Loss. Der Wert beschreibt den durchschnittlichen Bewertungsverlust deiner eigenen Züge gegenüber der Engine-Referenz. 100 CP entsprechen ungefähr einem Bauernwert."
+                          >
+                            <div className="text-[11px] text-[var(--text-secondary)]">Ø Bewertungsverlust (ACPL)</div>
+                            <div className="text-2xl font-bold">{activeSummary.acpl} CP</div>
+                            <div className="text-[10px] text-[var(--text-secondary)]">
+                              ≈ {(activeSummary.acpl / 100).toFixed(2).replace('.', ',')} Bauern/Zug
+                            </div>
                           </div>
                           <div className="rounded-2xl bg-slate-900/5 p-3 dark:bg-white/6">
                             <div className="text-[11px] text-[var(--text-secondary)]">Ausgewertete Züge</div>

@@ -20,7 +20,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   autoMode: 'backfill_then_watch',
   autoCheckNewGames: true,
   autoCheckIntervalMinutes: 15,
-  minimizeToTray: true,
+  minimizeToTray: false,
   launchAtStartup: false,
   desktopNotifications: false,
   sidebarCollapsed: false,

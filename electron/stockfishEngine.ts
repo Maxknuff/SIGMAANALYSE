@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import os from 'node:os';
 import { Chess } from 'chess.js';
 import type {
@@ -398,25 +398,53 @@ export class NativeStockfishEngine {
     });
   }
 
-  stopAndKill(): void {
+  stopAndKill(immediate = false): void {
     this.activeSearchId++;
     this.ready = false;
     this.listeners.clear();
     if (this.proc) {
+      const p = this.proc;
+      const pid = p.pid;
+      this.proc = null;
       try {
-        this.proc.stdin.write('quit\n');
+        if (p.stdin.writable) p.stdin.write('quit\n');
       } catch {
         // ignore
       }
-      const p = this.proc;
-      this.proc = null;
-      setTimeout(() => {
+      if (immediate) {
         try {
-          if (!p.killed) p.kill();
+          p.stdin.destroy();
+          p.stdout.destroy();
+          p.stderr.destroy();
         } catch {
           // ignore
         }
-      }, 250);
+        try {
+          if (!p.killed) p.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        // Guarantee zero orphaned Stockfish processes on Windows during app exit!
+        if (process.platform === 'win32' && pid) {
+          try {
+            execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+              stdio: 'ignore',
+              windowsHide: true,
+              timeout: 1500,
+            });
+          } catch {
+            // Process already exited cleanly
+          }
+        }
+      } else {
+        setTimeout(() => {
+          try {
+            if (!p.killed) p.kill();
+          } catch {
+            // ignore
+          }
+        }, 250);
+      }
     }
   }
 }
