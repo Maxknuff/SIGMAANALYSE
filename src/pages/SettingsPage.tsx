@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Activity,
+  AlertTriangle,
   Cpu,
   Database,
   Download,
   FolderOpen,
   Info,
+  MessageSquarePlus,
   Monitor,
   RefreshCw,
   Trash2,
@@ -13,7 +16,7 @@ import {
   User,
 } from 'lucide-react';
 import { useDesktop } from '@/components/providers/DesktopProvider';
-import type { BoardTheme, EngineDiagnostics, ResourceProfile } from '@/types/chess';
+import type { BoardTheme, EngineDiagnostics, ImportDiagnosticsSummary, ResourceProfile } from '@/types/chess';
 
 const RESOURCE_LABELS: Record<ResourceProfile, { title: string; desc: string }> = {
   quiet: { title: 'Energiesparend', desc: '1 Thread · ~5 % Gesamt-CPU' },
@@ -40,13 +43,21 @@ export const SettingsPage: React.FC = () => {
   } = useDesktop();
 
   const [usernameInput, setUsernameInput] = useState(settings.username);
+  const [limitText, setLimitText] = useState(
+    settings.backfillLimit > 0 ? String(settings.backfillLimit) : '1000'
+  );
   const [connecting, setConnecting] = useState(false);
   const [paths, setPaths] = useState<{ dbPath: string; userDataDir: string; stockfishDir: string } | null>(null);
   const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | null>(null);
+  const [importDiag, setImportDiag] = useState<ImportDiagnosticsSummary | null>(null);
 
   const loadDiagnostics = async () => {
-    const d = await window.sigmaApi?.getEngineDiagnostics();
+    const [d, imp] = await Promise.all([
+      window.sigmaApi?.getEngineDiagnostics(),
+      window.sigmaApi?.getImportDiagnostics(),
+    ]);
     if (d) setDiagnostics(d);
+    if (imp) setImportDiag(imp);
   };
 
   useEffect(() => {
@@ -54,16 +65,34 @@ export const SettingsPage: React.FC = () => {
   }, [settings.username]);
 
   useEffect(() => {
+    if (settings.importMode === 'limited' && settings.backfillLimit > 0) {
+      setLimitText(String(settings.backfillLimit));
+    }
+  }, [settings.importMode, settings.backfillLimit]);
+
+  useEffect(() => {
     void window.sigmaApi?.getPathsInfo().then(setPaths);
     void loadDiagnostics();
   }, []);
+
+  const importMode = settings.importMode === 'limited' ? 'limited' : 'all';
+
+  const commitLimitValue = () => {
+    const parsed = Number.parseInt(limitText.trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100000) {
+      setLimitText(String(parsed));
+      void updateSettings({ importMode: 'limited', backfillLimit: parsed });
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!usernameInput.trim()) return;
     setConnecting(true);
     try {
-      await connectProfile(usernameInput.trim(), settings.backfillLimit);
+      const cap = importMode === 'limited' ? Math.max(1, Number.parseInt(limitText, 10) || 1000) : 0;
+      await connectProfile(usernameInput.trim(), cap);
+      await loadDiagnostics();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Verbindung fehlgeschlagen.', 'error');
     } finally {
@@ -102,7 +131,51 @@ export const SettingsPage: React.FC = () => {
           </button>
         </form>
 
-        <div className="grid gap-3 sm:grid-cols-2 text-xs">
+        <div className="grid gap-3 sm:grid-cols-3 text-xs">
+          <label className="space-y-1">
+            <span className="text-[var(--text-secondary)]">Importmodus</span>
+            <select
+              value={importMode}
+              onChange={(e) => {
+                const nextMode = e.target.value === 'limited' ? 'limited' : 'all';
+                if (nextMode === 'limited') {
+                  const val = Math.max(1, Number.parseInt(limitText, 10) || 1000);
+                  setLimitText(String(val));
+                  void updateSettings({ importMode: 'limited', backfillLimit: val });
+                } else {
+                  void updateSettings({ importMode: 'all', backfillLimit: 0 });
+                }
+              }}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 font-medium dark:bg-slate-900/65"
+            >
+              <option value="all">Alle verfügbaren Partien (Standard)</option>
+              <option value="limited">Begrenztes Importlimit</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[var(--text-secondary)]">
+              Rückwirkendes Limit {importMode === 'all' ? '(inaktiv)' : ''}
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              disabled={importMode === 'all'}
+              value={importMode === 'all' ? '' : limitText}
+              placeholder={importMode === 'all' ? 'Unbegrenzt' : 'z. B. 1000 oder 2000'}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^0-9]/g, '');
+                setLimitText(raw);
+              }}
+              onBlur={commitLimitValue}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitLimitValue();
+                }
+              }}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 font-medium disabled:opacity-50 dark:bg-slate-900/65"
+            />
+          </label>
           <label className="space-y-1">
             <span className="text-[var(--text-secondary)]">Sync-Intervall (Minuten)</span>
             <input
@@ -114,34 +187,152 @@ export const SettingsPage: React.FC = () => {
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-white/80 px-3 py-2 font-medium dark:bg-slate-900/65"
             />
           </label>
-          <div className="rounded-xl bg-slate-900/4 px-3 py-2 text-[11px] text-[var(--text-secondary)] dark:bg-white/6">
-            <strong className="text-[var(--text-primary)]">Importmodus:</strong> Vollständig (kein 500-Partien-Limit, 9er-Blöcke). Automatische Detailanalyse nur für die <strong>10 neuesten Partien</strong>.
-          </div>
         </div>
 
         <div className="flex flex-wrap gap-2 text-xs">
-          <button type="button" disabled={importProgress.running || !settings.username} onClick={() => void importGames({ mode: 'update' })} className="rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white disabled:opacity-45">
-            Neue Partien prüfen (Top 10)
+          <button
+            type="button"
+            disabled={importProgress.running || !settings.username}
+            onClick={() => void importGames({ mode: 'update' }).then(loadDiagnostics)}
+            className="rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white disabled:opacity-45"
+          >
+            Neue Partien synchronisieren
           </button>
-          <button type="button" disabled={importProgress.running || !settings.username} onClick={() => void importGames({ mode: 'all' })} className="glass-pill rounded-xl px-4 py-2 font-semibold disabled:opacity-45">
-            Alle verfügbaren Partien importieren
+          <button
+            type="button"
+            disabled={importProgress.running || !settings.username}
+            onClick={() => {
+              const cap = importMode === 'limited' ? Math.max(1, Number.parseInt(limitText, 10) || 1000) : 0;
+              void importGames({ mode: importMode === 'limited' ? 'backfill' : 'all', limit: cap || undefined }).then(loadDiagnostics);
+            }}
+            className="glass-pill rounded-xl px-4 py-2 font-semibold disabled:opacity-45"
+          >
+            {importMode === 'limited' ? `Bis zu ${limitText || '…'} Partien importieren` : 'Gesamthistorie importieren'}
           </button>
-          {importProgress.running && (
-            <button type="button" onClick={() => void cancelImport()} className="rounded-xl bg-rose-500/15 px-3 py-2 font-semibold text-rose-600">
-              Abbrechen
+          {importDiag?.hasIncompleteImport && !importProgress.running && (
+            <button
+              type="button"
+              onClick={() => void importGames({ mode: 'resume' }).then(loadDiagnostics)}
+              className="rounded-xl bg-amber-500/18 px-4 py-2 font-semibold text-amber-800 dark:text-amber-200"
+            >
+              Import fortsetzen
             </button>
           )}
+          {importProgress.running && (
+            <button type="button" onClick={() => void cancelImport()} className="rounded-xl bg-rose-500/15 px-3 py-2 font-semibold text-rose-600">
+              Import abbrechen
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              if (window.confirm('Alle Hintergrundaufgaben (Import, Sync & Stockfish) abbrechen? Bereits gespeicherte Daten bleiben erhalten.')) {
+                await window.sigmaApi?.cancelAllBackgroundTasks();
+                await loadDiagnostics();
+                pushToast('Alle Hintergrundaufgaben wurden beendet.', 'warning');
+              }
+            }}
+            className="rounded-xl border border-rose-500/35 px-3 py-2 font-semibold text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+          >
+            Alle Hintergrundaufgaben abbrechen
+          </button>
         </div>
+
         {importProgress.phase !== 'idle' && (
-          <p className="text-[11px] text-[var(--text-secondary)]">
-            Status: {importProgress.message} (Gefunden: {importProgress.gamesFound} · Neu: {importProgress.gamesImported} · Vorhanden: {importProgress.gamesSkipped}
-            {typeof importProgress.currentBlock === 'number' && importProgress.totalBlocks
-              ? ` · Block ${importProgress.currentBlock}/${importProgress.totalBlocks}`
-              : ''}
-            {importProgress.lastSyncAt
-              ? ` · Stand: ${new Date(importProgress.lastSyncAt).toLocaleTimeString('de-DE')}`
-              : ''})
-          </p>
+          <div className="rounded-2xl bg-slate-900/4 p-3 text-[11px] dark:bg-white/6">
+            <strong>{importProgress.message}</strong>
+            <div className="mt-0.5 text-[var(--text-secondary)]">
+              Gefunden: {importProgress.gamesFound} · Neu: {importProgress.gamesImported} · Vorhanden: {importProgress.gamesSkipped}
+              {importProgress.gamesErrors ? ` · Fehler: ${importProgress.gamesErrors}` : ''}
+              {importProgress.gamesRemaining > 0 ? ` · Noch offen (Archiv): ${importProgress.gamesRemaining}` : ''}
+              {typeof importProgress.currentBlock === 'number' && importProgress.totalBlocks
+                ? ` · Block ${importProgress.currentBlock}/${importProgress.totalBlocks}`
+                : ''}
+              {importProgress.lastSyncAt
+                ? ` · Stand: ${new Date(importProgress.lastSyncAt).toLocaleTimeString('de-DE')}`
+                : ''}
+            </div>
+          </div>
+        )}
+
+        {/* Per-Archive Diagnostics & Single-Game Errors */}
+        {importDiag && (
+          <div className="rounded-2xl border border-[var(--border-subtle)] p-3.5 text-[11px] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold">
+                {importDiag.statusHeadline}
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDiagnostics()}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900/6 px-2 py-1 font-semibold hover:bg-slate-900/12 dark:bg-white/10"
+              >
+                <RefreshCw className="h-3 w-3" /> Archivstatus
+              </button>
+            </div>
+            <div className="text-[var(--text-secondary)]">
+              Archive: {importDiag.archivesCompleted} fertig · {importDiag.archivesPartial} teilweise · {importDiag.archivesFailed} fehlgeschlagen · {importDiag.archivesPending} offen (Gesamt gespeichert: {importDiag.totalStoredGames} Partien)
+              {importDiag.lastFullSyncAt ? ` · Letzter Vollabgleich: ${new Date(importDiag.lastFullSyncAt).toLocaleString('de-DE')}` : ''}
+            </div>
+
+            {importDiag.archives.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {importDiag.archives.map((a) => (
+                  <span
+                    key={a.key}
+                    title={a.lastError ?? `${a.processedCount}/${a.gamesInArchive} Partien (${a.status})`}
+                    className={`rounded-lg px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                      a.status === 'completed'
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        : a.status === 'failed'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : a.status === 'partial'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-slate-500/12 text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {a.label} ({a.status === 'completed' ? `${a.gamesInArchive}` : a.status === 'failed' ? `HTTP ${a.httpStatus ?? 'ERR'}` : `${a.processedCount}/${a.gamesInArchive || '?'}`})
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {importDiag.errors.length > 0 && (
+              <div className="rounded-xl bg-rose-500/10 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between font-semibold text-rose-700 dark:text-rose-300">
+                  <span className="inline-flex items-center gap-1">
+                    <AlertTriangle className="h-3.5 w-3.5" /> {importDiag.errors.length} fehlerhafte Einzelpartie(n) übersprungen
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await window.sigmaApi?.clearImportErrors();
+                      await loadDiagnostics();
+                    }}
+                    className="underline text-[10px]"
+                  >
+                    Liste leeren
+                  </button>
+                </div>
+                {importDiag.errors.slice(0, 6).map((er) => (
+                  <div key={er.id} className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                    <span className="truncate">[{er.archiveKey}] {er.gameId}: {er.reason}</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const r = await window.sigmaApi?.retryImportError(er.id);
+                        pushToast(r?.message ?? 'Erledigt', r?.ok ? 'success' : 'warning');
+                        await loadDiagnostics();
+                      }}
+                      className="rounded bg-white/80 px-2 py-0.5 font-semibold text-slate-900 dark:bg-slate-800 dark:text-white"
+                    >
+                      Erneut versuchen
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </section>
 
@@ -436,6 +627,27 @@ export const SettingsPage: React.FC = () => {
         )}
       </section>
 
+      {/* Feedback & Diagnose Entry Card */}
+      <section className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5 text-xs">
+        <div className="flex items-center gap-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600">
+            <MessageSquarePlus className="h-5 w-5" />
+          </span>
+          <div>
+            <div className="text-sm font-semibold">Feedback & Diagnose</div>
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Fehler melden, Logs prüfen und anonymisierten Diagnosebericht (ZIP / JSON / Markdown) exportieren.
+            </p>
+          </div>
+        </div>
+        <Link
+          to="/feedback"
+          className="rounded-2xl bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:bg-[var(--accent-hover)]"
+        >
+          Feedback & Diagnose öffnen
+        </Link>
+      </section>
+
       {/* Über Sigma-Analyse (reale Build- & DB-Metadaten) */}
       <section className="glass-panel rounded-3xl p-6 space-y-3 text-xs">
         <div className="flex items-center gap-2 text-sm font-semibold">
@@ -457,7 +669,7 @@ export const SettingsPage: React.FC = () => {
           <div className="rounded-2xl bg-slate-900/4 p-3 dark:bg-white/6">
             <div className="text-[10px] text-[var(--text-secondary)]">Datenbank-Schema & Größe</div>
             <div className="font-semibold">
-              v{diagnostics?.dbSchemaVersion ?? 4} · {diagnostics ? `${(diagnostics.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—'}
+              v{diagnostics?.dbSchemaVersion ?? 5} · {diagnostics ? `${(diagnostics.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—'}
             </div>
           </div>
         </div>

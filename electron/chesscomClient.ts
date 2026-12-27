@@ -1,6 +1,7 @@
 import type {
   ChessComProfile,
   ChessComStats,
+  ImportArchiveRecord,
   ImportProgress,
   RatingRecord,
   StoredGame,
@@ -11,11 +12,14 @@ import {
   type ChessComArchiveGameRaw,
 } from '@/lib/chess/pgnParser';
 import type { LocalDatabase } from './database';
+import type { AppLogger } from './logger';
 
 const BASE_URL = 'https://api.chess.com/pub';
-const USER_AGENT = 'SIGMA-ANALYSE/2.2 (https://github.com/Maxknuff/SIGMAANALYSE; personal desktop chess analyzer)';
+const USER_AGENT = 'SIGMA-ANALYSE/2.3 (https://github.com/Maxknuff/SIGMAANALYSE; personal desktop chess analyzer)';
 const USERNAME_REGEX = /^[a-zA-Z0-9_-]{2,40}$/;
 export const IMPORT_BATCH_SIZE = 9;
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 interface RawRatingSection {
   last?: { rating?: number; date?: number };
@@ -37,6 +41,7 @@ function mapRating(section?: RawRatingSection): RatingRecord | undefined {
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const t = setTimeout(resolve, ms);
     if (signal) {
@@ -57,20 +62,31 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
 async function fetchWithRetry(
   url: string,
   headers: Record<string, string>,
   signal?: AbortSignal,
-  timeoutMs = 15000
+  timeoutMs = 18000,
+  fetchImpl: FetchLike = fetch,
+  maxAttempts = 3,
+  retryBaseMs = 1000
 ): Promise<Response> {
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const onExternalAbort = () => ctrl.abort();
     signal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
-      const res = await fetch(url, {
+      const res = await fetchImpl(url, {
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'application/json',
@@ -79,9 +95,12 @@ async function fetchWithRetry(
         signal: ctrl.signal,
       });
 
-      if (res.status === 429 && attempt < 3) {
-        const retryAfter = Number(res.headers.get('retry-after') ?? '3');
-        const waitMs = Math.max(2000, Math.min(12000, (Number.isFinite(retryAfter) ? retryAfter : 3) * 1000 * attempt));
+      if (isRetryableHttpStatus(res.status) && attempt < maxAttempts) {
+        const retryAfter = Number(res.headers.get('retry-after') ?? '0');
+        const waitMs =
+          res.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(12000, Math.max(retryBaseMs, retryAfter * 1000))
+            : Math.min(10000, retryBaseMs * Math.pow(2, attempt - 1));
         await sleep(waitMs, signal);
         continue;
       }
@@ -90,8 +109,8 @@ async function fetchWithRetry(
       if (signal?.aborted) {
         throw new DOMException('Import abgebrochen', 'AbortError');
       }
-      if (attempt >= 3) throw err;
-      await sleep(1200 * attempt, signal);
+      if (attempt >= maxAttempts) throw err;
+      await sleep(Math.min(8000, retryBaseMs * attempt), signal);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onExternalAbort);
@@ -108,14 +127,14 @@ export function validateUsername(raw: string): string {
   return clean.toLowerCase();
 }
 
-export async function fetchProfile(username: string): Promise<ChessComProfile> {
+export async function fetchProfile(username: string, fetchImpl: FetchLike = fetch): Promise<ChessComProfile> {
   const clean = validateUsername(username);
-  const res = await fetchWithRetry(`${BASE_URL}/player/${encodeURIComponent(clean)}`, {});
+  const res = await fetchWithRetry(`${BASE_URL}/player/${encodeURIComponent(clean)}`, {}, undefined, 15000, fetchImpl);
   if (res.status === 404) {
     throw new Error(`Benutzername „${clean}“ wurde auf Chess.com nicht gefunden.`);
   }
   if (res.status === 429) {
-    throw new Error('Chess.com Rate-Limit erreicht. Bitte einen Moment warten.');
+    throw new Error('Chess.com Rate-Limit (HTTP 429) erreicht. Bitte einen Moment warten.');
   }
   if (!res.ok) {
     throw new Error(`Chess.com-Profilfehler (HTTP ${res.status}).`);
@@ -137,9 +156,9 @@ export async function fetchProfile(username: string): Promise<ChessComProfile> {
   };
 }
 
-export async function fetchStats(username: string): Promise<ChessComStats | null> {
+export async function fetchStats(username: string, fetchImpl: FetchLike = fetch): Promise<ChessComStats | null> {
   const clean = validateUsername(username);
-  const res = await fetchWithRetry(`${BASE_URL}/player/${encodeURIComponent(clean)}/stats`, {});
+  const res = await fetchWithRetry(`${BASE_URL}/player/${encodeURIComponent(clean)}/stats`, {}, undefined, 15000, fetchImpl);
   if (!res.ok) return null;
   const d = (await res.json()) as Record<string, unknown>;
   const tactics = d.tactics as { highest?: { rating?: number } } | undefined;
@@ -153,12 +172,30 @@ export async function fetchStats(username: string): Promise<ChessComStats | null
   };
 }
 
-export async function fetchArchives(username: string): Promise<string[]> {
+export async function fetchArchives(
+  username: string,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+  retryBaseMs = 800
+): Promise<string[]> {
   const clean = validateUsername(username);
-  const res = await fetchWithRetry(`${BASE_URL}/player/${encodeURIComponent(clean)}/games/archives`, {});
-  if (!res.ok) return [];
-  const d = (await res.json()) as { archives?: string[] };
-  return Array.isArray(d.archives) ? d.archives : [];
+  const res = await fetchWithRetry(
+    `${BASE_URL}/player/${encodeURIComponent(clean)}/games/archives`,
+    {},
+    signal,
+    18000,
+    fetchImpl,
+    3,
+    retryBaseMs
+  );
+  if (!res.ok) {
+    throw new Error(`Archivliste konnte nicht geladen werden (HTTP ${res.status}).`);
+  }
+  const d = (await res.json()) as { archives?: unknown };
+  if (!d || !Array.isArray(d.archives)) {
+    throw new Error('Ungültige Antwort der Chess.com-Archivliste.');
+  }
+  return d.archives.filter((u): u is string => typeof u === 'string');
 }
 
 export async function syncProfile(db: LocalDatabase, rawUsername: string): Promise<StoredProfileRecord> {
@@ -188,34 +225,53 @@ function parseArchiveUrl(url: string): { year: number; month: number; mm: string
 export interface DesktopImportOptions {
   db: LocalDatabase;
   username: string;
-  /** Default `'all'` — imports ALL available Chess.com games with ZERO 500-game cap! */
-  mode: 'backfill' | 'latest' | 'range' | 'all' | 'update';
-  /** Optional explicit cap only when caller passes > 0; 0 or undefined = unlimited. */
+  /** `'all'` = all archives (default), `'backfill'` = explicit limit, `'update'` = incremental recent check, `'resume'` = finish partial/failed/pending archives. */
+  mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
+  /** Optional explicit cap only when mode === 'backfill' and limit > 0. */
   limit?: number;
   fromMonth?: string;
   toMonth?: string;
   signal?: AbortSignal;
+  logger?: AppLogger;
+  fetchImpl?: FetchLike;
+  interArchiveDelayMs?: number;
+  retryBaseMs?: number;
   onProgress?: (p: ImportProgress) => void;
+  /** Test hook invoked after each committed 9-game block. */
+  onAfterBlockCommitted?: (info: { archiveLabel: string; blockIndex: number; totalImported: number }) => void;
 }
 
-export async function importChessComArchiveGames(opts: DesktopImportOptions): Promise<{
+export interface DesktopImportResult {
   imported: number;
   skipped: number;
   found: number;
+  errors: number;
+  failedArchives: number;
+  complete: boolean;
   cancelled: boolean;
   insertedIds: string[];
-}> {
+}
+
+export async function importChessComArchiveGames(
+  opts: DesktopImportOptions
+): Promise<DesktopImportResult> {
   const cleanUser = validateUsername(opts.username);
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const delayMs = opts.interArchiveDelayMs ?? 180;
+  const retryBaseMs = opts.retryBaseMs ?? 1000;
+
   const report = (patch: Partial<ImportProgress>) => {
     opts.onProgress?.({
       running: true,
       phase: 'archives',
       archivesTotal: 0,
       archivesDone: 0,
+      archivesFailed: 0,
       currentArchive: '',
       gamesFound: 0,
       gamesImported: 0,
       gamesSkipped: 0,
+      gamesErrors: 0,
       gamesRemaining: 0,
       message: '',
       ...patch,
@@ -225,18 +281,76 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
   let totalFound = 0;
   let totalImported = 0;
   let totalSkipped = 0;
+  let totalErrors = 0;
+  let failedArchives = 0;
+  let completedArchives = 0;
   const allInsertedIds: string[] = [];
+
+  const cpMode =
+    opts.mode === 'backfill'
+      ? 'limited'
+      : opts.mode === 'update'
+      ? 'update'
+      : opts.mode === 'resume'
+      ? 'resume'
+      : opts.mode === 'range'
+      ? 'range'
+      : 'all';
+  const effectiveCap =
+    opts.mode === 'backfill' && opts.limit && opts.limit > 0 ? opts.limit : Infinity;
+  let standardCollected = 0;
+
+  const saveCheckpoint = (
+    status: 'running' | 'paused' | 'cancelled' | 'complete' | 'incomplete' | 'error',
+    activeArchive: string | null,
+    blockIndex: number,
+    totalBlocks: number,
+    processedInArchive: number,
+    lastGameId: string | null,
+    archivesTotal: number,
+    message: string
+  ) => {
+    opts.db.saveImportCheckpoint({
+      username: cleanUser,
+      mode: cpMode,
+      limit: effectiveCap < Infinity ? effectiveCap : 0,
+      status,
+      activeArchive,
+      blockIndex,
+      totalBlocks,
+      processedInArchive,
+      lastGameId,
+      archivesTotal,
+      archivesCompleted: completedArchives,
+      archivesFailed: failedArchives,
+      totalImported,
+      totalSkipped,
+      totalErrors,
+      message,
+      updatedAt: Date.now(),
+    });
+  };
 
   try {
     report({ phase: 'archives', message: 'Lade verfügbare Chess.com-Monatsarchive…' });
-    const archives = await fetchArchives(cleanUser);
+    const archives = await fetchArchives(cleanUser, fetchImpl, opts.signal, retryBaseMs);
     if (archives.length === 0) {
+      saveCheckpoint('complete', null, 0, 0, 0, null, 0, 'Keine öffentlichen Spielarchive gefunden.');
       report({
         running: false,
         phase: 'done',
         message: 'Keine öffentlichen Spielarchive gefunden.',
       });
-      return { imported: 0, skipped: 0, found: 0, cancelled: false, insertedIds: [] };
+      return {
+        imported: 0,
+        skipped: 0,
+        found: 0,
+        errors: 0,
+        failedArchives: 0,
+        complete: true,
+        cancelled: false,
+        insertedIds: [],
+      };
     }
 
     const parsed = archives
@@ -244,49 +358,95 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
       .filter((a): a is NonNullable<typeof a> => a !== null)
       .sort((a, b) => a.label.localeCompare(b.label));
 
+    const now = new Date();
+    const currentLabel = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    // Register every discovered archive in SQLite immediately so diagnostics know exact total!
+    for (const arch of parsed) {
+      const existing = opts.db.getImportArchive(cleanUser, arch.year, arch.month);
+      if (!existing) {
+        const rec: ImportArchiveRecord = {
+          key: `${cleanUser}:${arch.year}/${arch.mm}`,
+          username: cleanUser,
+          year: arch.year,
+          month: arch.month,
+          label: arch.label,
+          status: 'pending',
+          httpStatus: null,
+          gamesInArchive: 0,
+          processedCount: 0,
+          importedCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          lastError: null,
+          lastBlockIndex: 0,
+          totalBlocks: 0,
+          etag: null,
+          lastModified: null,
+          lastFetchedAt: 0,
+          updatedAt: Date.now(),
+        };
+        opts.db.saveImportArchive(rec);
+      }
+    }
+
     let targets = [...parsed].reverse(); // newest archive first!
-    if (opts.mode === 'latest') {
-      targets = targets.slice(0, 2);
-    } else if (opts.mode === 'update') {
+    if (opts.mode === 'latest' || opts.mode === 'update') {
       targets = targets.slice(0, 2);
     } else if (opts.mode === 'range') {
       const from = opts.fromMonth || '2007-01';
       const to = opts.toMonth || '2099-12';
       targets = targets.filter((a) => a.label >= from && a.label <= to);
+    } else if (opts.mode === 'resume') {
+      targets = targets.filter((a) => {
+        const rec = opts.db.getImportArchive(cleanUser, a.year, a.month);
+        return !rec || rec.status !== 'completed' || a.label === currentLabel;
+      });
     }
 
-    const effectiveCap =
-      opts.mode === 'backfill' && opts.limit && opts.limit > 0 ? opts.limit : Infinity;
-    let standardCollected = 0;
-    const now = new Date();
-    const currentLabel = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    opts.logger?.info('import', `Starte Chess.com-Import (${opts.mode}) für ${targets.length} Archiv(e), Limit=${effectiveCap < Infinity ? effectiveCap : 'unbegrenzt'}`);
+    saveCheckpoint('running', targets[0]?.label ?? null, 0, 0, 0, null, targets.length, 'Import gestartet…');
 
     for (let i = 0; i < targets.length; i++) {
       if (opts.signal?.aborted) {
+        const msg = 'Import abgebrochen — alle gespeicherten 9er-Blöcke bleiben erhalten.';
+        saveCheckpoint('cancelled', targets[i].label, 0, 0, 0, null, targets.length, msg);
         report({
           running: false,
           phase: 'cancelled',
           archivesTotal: targets.length,
-          archivesDone: i,
+          archivesDone: completedArchives,
+          archivesFailed: failedArchives,
           gamesFound: totalFound,
           gamesImported: totalImported,
           gamesSkipped: totalSkipped,
-          message: 'Import abgebrochen.',
+          gamesErrors: totalErrors,
+          message: msg,
         });
         return {
           imported: totalImported,
           skipped: totalSkipped,
           found: totalFound,
+          errors: totalErrors,
+          failedArchives,
+          complete: false,
           cancelled: true,
           insertedIds: allInsertedIds,
         };
       }
 
       const arch = targets[i];
+      const archKey = `${cleanUser}:${arch.year}/${arch.mm}`;
+      const existingArch = opts.db.getImportArchive(cleanUser, arch.year, arch.month);
       const cache = opts.db.getArchiveCache(cleanUser, arch.year, arch.month);
 
-      // On incremental update, skip already-synced past months (unless archive has never been fetched)
-      if (opts.mode === 'update' && arch.label !== currentLabel && cache && cache.gameCount > 0) {
+      // On incremental update, skip already-COMPLETED past months (never skip partial/failed!)
+      if (
+        opts.mode === 'update' &&
+        arch.label !== currentLabel &&
+        existingArch?.status === 'completed'
+      ) {
+        completedArchives++;
         continue;
       }
 
@@ -294,200 +454,484 @@ export async function importChessComArchiveGames(opts: DesktopImportOptions): Pr
         phase: 'fetching',
         archivesTotal: targets.length,
         archivesDone: i,
+        archivesFailed: failedArchives,
         currentArchive: arch.label,
         gamesFound: totalFound,
         gamesImported: totalImported,
         gamesSkipped: totalSkipped,
+        gamesErrors: totalErrors,
         message: `Lade Archiv ${arch.label} (${i + 1}/${targets.length})…`,
       });
 
       const headers: Record<string, string> = {};
-      if (cache?.etag && (opts.mode === 'update' || arch.label === currentLabel)) {
-        headers['If-None-Match'] = cache.etag;
-      }
-      if (cache?.lastModified && (opts.mode === 'update' || arch.label === currentLabel)) {
-        headers['If-Modified-Since'] = cache.lastModified;
+      if (existingArch?.status === 'completed' && (opts.mode === 'update' || arch.label === currentLabel)) {
+        if (cache?.etag) headers['If-None-Match'] = cache.etag;
+        if (cache?.lastModified) headers['If-Modified-Since'] = cache.lastModified;
       }
 
-      const res = await fetchWithRetry(
-        `${BASE_URL}/player/${encodeURIComponent(cleanUser)}/games/${arch.year}/${arch.mm}`,
-        headers,
-        opts.signal,
-        20000
-      );
+      let res: Response;
+      try {
+        res = await fetchWithRetry(
+          `${BASE_URL}/player/${encodeURIComponent(cleanUser)}/games/${arch.year}/${arch.mm}`,
+          headers,
+          opts.signal,
+          20000,
+          fetchImpl,
+          3,
+          retryBaseMs
+        );
+      } catch (err) {
+        if (opts.signal?.aborted) {
+          const msg = 'Import abgebrochen — alle gespeicherten 9er-Blöcke bleiben erhalten.';
+          saveCheckpoint('cancelled', arch.label, existingArch?.lastBlockIndex ?? 0, existingArch?.totalBlocks ?? 0, existingArch?.processedCount ?? 0, null, targets.length, msg);
+          return {
+            imported: totalImported,
+            skipped: totalSkipped,
+            found: totalFound,
+            errors: totalErrors,
+            failedArchives,
+            complete: false,
+            cancelled: true,
+            insertedIds: allInsertedIds,
+          };
+        }
+        failedArchives++;
+        const reason = err instanceof Error ? err.message : 'Netzwerkfehler';
+        opts.logger?.error('import', `Archiv ${arch.label} fehlgeschlagen (Netzwerk)`, err);
+        opts.db.saveImportArchive({
+          ...(existingArch ?? {
+            key: archKey,
+            username: cleanUser,
+            year: arch.year,
+            month: arch.month,
+            label: arch.label,
+            gamesInArchive: 0,
+            processedCount: 0,
+            importedCount: 0,
+            skippedCount: 0,
+            errorCount: 0,
+            lastBlockIndex: 0,
+            totalBlocks: 0,
+            etag: null,
+            lastModified: null,
+            lastFetchedAt: 0,
+          }),
+          status: 'failed',
+          httpStatus: null,
+          lastError: reason,
+          updatedAt: Date.now(),
+        });
+        continue; // NEVER abort entire import because ONE archive failed!
+      }
 
       if (res.status === 304) {
+        completedArchives++;
         opts.db.saveArchiveCache({
-          key: `${cleanUser}:${arch.year}/${arch.mm}`,
+          key: archKey,
           username: cleanUser,
           year: arch.year,
           month: arch.month,
           etag: res.headers.get('etag') ?? cache?.etag ?? null,
           lastModified: res.headers.get('last-modified') ?? cache?.lastModified ?? null,
           lastFetchedAt: Date.now(),
-          gameCount: cache?.gameCount ?? 0,
+          gameCount: cache?.gameCount ?? existingArch?.gamesInArchive ?? 0,
+        });
+        opts.db.saveImportArchive({
+          ...(existingArch ?? {
+            key: archKey,
+            username: cleanUser,
+            year: arch.year,
+            month: arch.month,
+            label: arch.label,
+            gamesInArchive: cache?.gameCount ?? 0,
+            processedCount: cache?.gameCount ?? 0,
+            importedCount: 0,
+            skippedCount: 0,
+            errorCount: 0,
+            lastBlockIndex: 0,
+            totalBlocks: 0,
+            etag: null,
+            lastModified: null,
+            lastFetchedAt: 0,
+          }),
+          status: 'completed',
+          httpStatus: 304,
+          lastError: null,
+          lastFetchedAt: Date.now(),
+          updatedAt: Date.now(),
         });
         continue;
       }
 
       if (!res.ok) {
-        throw new Error(`Fehler beim Abruf von Archiv ${arch.label} (HTTP ${res.status}).`);
+        failedArchives++;
+        const msg = `HTTP ${res.status} beim Abruf von Archiv ${arch.label}`;
+        opts.logger?.warn('import', msg);
+        opts.db.saveImportArchive({
+          ...(existingArch ?? {
+            key: archKey,
+            username: cleanUser,
+            year: arch.year,
+            month: arch.month,
+            label: arch.label,
+            gamesInArchive: 0,
+            processedCount: 0,
+            importedCount: 0,
+            skippedCount: 0,
+            errorCount: 0,
+            lastBlockIndex: 0,
+            totalBlocks: 0,
+            etag: null,
+            lastModified: null,
+            lastFetchedAt: 0,
+          }),
+          status: 'failed',
+          httpStatus: res.status,
+          lastError: msg,
+          lastFetchedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        continue; // Keep importing all other archives!
       }
 
-      const data = (await res.json()) as { games?: ChessComArchiveGameRaw[] };
-      const rawGames = Array.isArray(data.games) ? data.games : [];
-      // Reverse inside archive so strictly newest games come first!
+      let rawGames: ChessComArchiveGameRaw[] = [];
+      try {
+        const data = (await res.json()) as { games?: unknown };
+        if (!data || !Array.isArray(data.games)) {
+          throw new Error(`Ungültiges JSON-Format in Archiv ${arch.label} (Feld "games" fehlt).`);
+        }
+        rawGames = data.games as ChessComArchiveGameRaw[];
+      } catch (err) {
+        failedArchives++;
+        const reason = err instanceof Error ? err.message : 'Ungültige API-Antwort';
+        opts.logger?.error('import', `JSON-Fehler in Archiv ${arch.label}`, err);
+        opts.db.saveImportArchive({
+          ...(existingArch ?? {
+            key: archKey,
+            username: cleanUser,
+            year: arch.year,
+            month: arch.month,
+            label: arch.label,
+            gamesInArchive: 0,
+            processedCount: 0,
+            importedCount: 0,
+            skippedCount: 0,
+            errorCount: 0,
+            lastBlockIndex: 0,
+            totalBlocks: 0,
+            etag: null,
+            lastModified: null,
+            lastFetchedAt: 0,
+          }),
+          status: 'failed',
+          httpStatus: res.status,
+          lastError: reason,
+          lastFetchedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        continue;
+      }
+
+      // Newest first inside each month
       rawGames.sort((a, b) => (b.end_time ?? 0) - (a.end_time ?? 0));
       totalFound += rawGames.length;
 
-      report({
-        phase: 'parsing',
-        archivesTotal: targets.length,
-        archivesDone: i,
-        currentArchive: arch.label,
-        gamesFound: totalFound,
-        gamesImported: totalImported,
-        gamesSkipped: totalSkipped,
-        gamesRemaining: rawGames.length,
-        message: `Verarbeite ${rawGames.length} Partien aus ${arch.label}…`,
-      });
+      const totalBlocks = Math.max(1, Math.ceil(rawGames.length / IMPORT_BATCH_SIZE));
+      // Resume safely from last saved block ONLY if same archive was partial and not current mutable month
+      const startBlock =
+        opts.mode === 'resume' &&
+        existingArch?.status === 'partial' &&
+        arch.label !== currentLabel &&
+        existingArch.gamesInArchive === rawGames.length &&
+        existingArch.lastBlockIndex > 0 &&
+        existingArch.lastBlockIndex < totalBlocks
+          ? existingArch.lastBlockIndex
+          : 0;
 
-      const normalized: StoredGame[] = [];
-      for (const raw of rawGames) {
-        try {
-          const g = normalizeChessComGame(raw, cleanUser);
-          if (!g) continue;
-          if (effectiveCap < Infinity) {
-            if (g.isStandardVariant) {
-              if (standardCollected >= effectiveCap) continue;
-              standardCollected++;
-            } else if (standardCollected >= effectiveCap) {
-              continue;
-            }
-          }
-          normalized.push(g);
-        } catch {
-          // Single malformed game must NEVER abort the entire import!
-        }
-      }
+      let archImported = startBlock > 0 ? existingArch?.importedCount ?? 0 : 0;
+      let archSkipped = startBlock > 0 ? existingArch?.skippedCount ?? 0 : 0;
+      let archErrors = startBlock > 0 ? existingArch?.errorCount ?? 0 : 0;
+      let archProcessed = startBlock * IMPORT_BATCH_SIZE;
+      let hitExplicitCap = false;
 
-      // Persist in 9-game blocks so interrupted imports resume cleanly with zero lost progress!
-      const totalBlocks = Math.max(1, Math.ceil(normalized.length / IMPORT_BATCH_SIZE));
-      for (let b = 0; b < totalBlocks; b++) {
+      for (let b = startBlock; b < totalBlocks; b++) {
         if (opts.signal?.aborted) {
+          const msg = `Import pausiert bei ${arch.label} (Block ${b}/${totalBlocks}) — Checkpoint gespeichert.`;
+          opts.db.saveImportArchive({
+            key: archKey,
+            username: cleanUser,
+            year: arch.year,
+            month: arch.month,
+            label: arch.label,
+            status: 'partial',
+            httpStatus: res.status,
+            gamesInArchive: rawGames.length,
+            processedCount: archProcessed,
+            importedCount: archImported,
+            skippedCount: archSkipped,
+            errorCount: archErrors,
+            lastError: null,
+            lastBlockIndex: b,
+            totalBlocks,
+            etag: null,
+            lastModified: null,
+            lastFetchedAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+          saveCheckpoint('cancelled', arch.label, b, totalBlocks, archProcessed, null, targets.length, msg);
           report({
             running: false,
             phase: 'cancelled',
             archivesTotal: targets.length,
-            archivesDone: i,
+            archivesDone: completedArchives,
+            archivesFailed: failedArchives,
             currentArchive: arch.label,
             currentBlock: b,
             totalBlocks,
             gamesFound: totalFound,
             gamesImported: totalImported,
             gamesSkipped: totalSkipped,
-            gamesRemaining: Math.max(0, normalized.length - b * IMPORT_BATCH_SIZE),
-            message: 'Import pausiert — bereits gespeicherte Blöcke bleiben erhalten.',
+            gamesErrors: totalErrors,
+            gamesRemaining: Math.max(0, rawGames.length - archProcessed),
+            message: msg,
           });
           return {
             imported: totalImported,
             skipped: totalSkipped,
             found: totalFound,
+            errors: totalErrors,
+            failedArchives,
+            complete: false,
             cancelled: true,
             insertedIds: allInsertedIds,
           };
         }
 
-        const slice = normalized.slice(b * IMPORT_BATCH_SIZE, (b + 1) * IMPORT_BATCH_SIZE);
-        if (slice.length === 0) continue;
+        const rawSlice = rawGames.slice(b * IMPORT_BATCH_SIZE, (b + 1) * IMPORT_BATCH_SIZE);
+        const blockGames: StoredGame[] = [];
+        let lastGameIdInBlock: string | null = null;
 
-        const { inserted, skipped, insertedIds } = opts.db.upsertGames(slice);
-        totalImported += inserted;
-        totalSkipped += skipped;
-        allInsertedIds.push(...insertedIds);
+        for (let idx = 0; idx < rawSlice.length; idx++) {
+          const raw = rawSlice[idx];
+          const fallbackId = String(raw?.url || (raw as { uuid?: string })?.uuid || `${archKey}:${b}:${idx}`);
+          try {
+            const g = normalizeChessComGame(raw, cleanUser);
+            if (!g) {
+              archErrors++;
+              totalErrors++;
+              opts.db.recordImportError({
+                id: `err:${fallbackId}`,
+                gameId: fallbackId,
+                archiveKey: arch.label,
+                dateIso: raw?.end_time ? new Date(raw.end_time * 1000).toISOString() : null,
+                reason: 'Partie konnte nicht geparst werden (ungültige/fehlende PGN oder Spielerdaten).',
+                rawPayload: JSON.stringify(raw),
+              });
+              continue;
+            }
 
-        const remainingInMonth = Math.max(0, normalized.length - (b + 1) * IMPORT_BATCH_SIZE);
+            if (effectiveCap < Infinity) {
+              if (g.isStandardVariant && standardCollected >= effectiveCap) {
+                hitExplicitCap = true;
+                break;
+              }
+              if (g.isStandardVariant) standardCollected++;
+            }
+            blockGames.push(g);
+            lastGameIdInBlock = g.id;
+          } catch (err) {
+            archErrors++;
+            totalErrors++;
+            opts.db.recordImportError({
+              id: `err:${fallbackId}`,
+              gameId: fallbackId,
+              archiveKey: arch.label,
+              dateIso: raw?.end_time ? new Date(raw.end_time * 1000).toISOString() : null,
+              reason: err instanceof Error ? err.message : 'Unbekannter Parserfehler.',
+              rawPayload: JSON.stringify(raw),
+            });
+          }
+        }
+
+        // 1. Save 9-game block atomically in SQLite
+        if (blockGames.length > 0) {
+          const { inserted, skipped, insertedIds } = opts.db.upsertGames(blockGames);
+          archImported += inserted;
+          archSkipped += skipped;
+          totalImported += inserted;
+          totalSkipped += skipped;
+          allInsertedIds.push(...insertedIds);
+        }
+        archProcessed = Math.min(rawGames.length, archProcessed + rawSlice.length);
+
+        // 2. Persist block checkpoint so crashes never restart from zero!
+        const blockDoneCount = b + 1;
+        opts.db.saveImportArchive({
+          key: archKey,
+          username: cleanUser,
+          year: arch.year,
+          month: arch.month,
+          label: arch.label,
+          status: blockDoneCount >= totalBlocks ? 'completed' : 'partial',
+          httpStatus: res.status,
+          gamesInArchive: rawGames.length,
+          processedCount: archProcessed,
+          importedCount: archImported,
+          skippedCount: archSkipped,
+          errorCount: archErrors,
+          lastError: null,
+          lastBlockIndex: blockDoneCount,
+          totalBlocks,
+          etag: blockDoneCount >= totalBlocks ? res.headers.get('etag') : null,
+          lastModified: blockDoneCount >= totalBlocks ? res.headers.get('last-modified') : null,
+          lastFetchedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+
+        const msg = `Archiv ${arch.label} · Block ${blockDoneCount}/${totalBlocks} gespeichert (${totalImported} neu, ${totalSkipped} vorhanden${totalErrors > 0 ? `, ${totalErrors} Fehler` : ''})`;
+        saveCheckpoint(
+          'running',
+          arch.label,
+          blockDoneCount,
+          totalBlocks,
+          archProcessed,
+          lastGameIdInBlock,
+          targets.length,
+          msg
+        );
+
         report({
           phase: 'saving',
           archivesTotal: targets.length,
           archivesDone: i,
+          archivesFailed: failedArchives,
           currentArchive: arch.label,
-          currentBlock: b + 1,
+          currentBlock: blockDoneCount,
           totalBlocks,
           lastSyncAt: Date.now(),
           gamesFound: totalFound,
           gamesImported: totalImported,
           gamesSkipped: totalSkipped,
-          gamesRemaining: remainingInMonth,
-          message: `Archiv ${arch.label} · Block ${b + 1}/${totalBlocks} gespeichert (${totalImported} neu, ${totalSkipped} vorhanden)…`,
+          gamesErrors: totalErrors,
+          gamesRemaining: Math.max(0, rawGames.length - archProcessed),
+          message: msg,
+        });
+
+        opts.onAfterBlockCommitted?.({
+          archiveLabel: arch.label,
+          blockIndex: blockDoneCount,
+          totalImported,
+        });
+
+        // 3. Yield to event loop between blocks so UI stays responsive & memory releases!
+        await yieldEventLoop();
+
+        if (hitExplicitCap) break;
+      }
+
+      // Mark archive completed only when every block finished (not when hitExplicitCap stopped early)
+      if (!hitExplicitCap) {
+        completedArchives++;
+        opts.db.saveArchiveCache({
+          key: archKey,
+          username: cleanUser,
+          year: arch.year,
+          month: arch.month,
+          etag: res.headers.get('etag') ?? null,
+          lastModified: res.headers.get('last-modified') ?? null,
+          lastFetchedAt: Date.now(),
+          gameCount: rawGames.length,
         });
       }
 
-      opts.db.saveArchiveCache({
-        key: `${cleanUser}:${arch.year}/${arch.mm}`,
-        username: cleanUser,
-        year: arch.year,
-        month: arch.month,
-        etag: res.headers.get('etag') ?? null,
-        lastModified: res.headers.get('last-modified') ?? null,
-        lastFetchedAt: Date.now(),
-        gameCount: rawGames.length,
-      });
+      // Release rawGames array before moving to next archive
+      rawGames = [];
 
-      if (effectiveCap < Infinity && standardCollected >= effectiveCap) {
-        break;
-      }
-
-      if (i < targets.length - 1) {
-        await sleep(180, opts.signal);
+      if (hitExplicitCap) break;
+      if (i < targets.length - 1 && delayMs > 0) {
+        await sleep(delayMs, opts.signal);
       }
     }
 
+    const complete = failedArchives === 0 && ! (effectiveCap < Infinity && standardCollected >= effectiveCap);
+    const finalMsg =
+      failedArchives > 0
+        ? `Synchronisierung unvollständig – ${failedArchives} Archiv(e) konnten nicht geladen werden (${totalImported} neu, ${totalSkipped} vorhanden).`
+        : effectiveCap < Infinity && standardCollected >= effectiveCap
+        ? `Begrenzter Import abgeschlossen: ${totalImported} neu (${totalSkipped} vorhanden, Limit ${effectiveCap}).`
+        : `Gesamthistorie vollständig synchronisiert (${completedArchives} Archive, ${totalImported} neu, ${totalSkipped} vorhanden${totalErrors > 0 ? `, ${totalErrors} übersprungen` : ''}).`;
+
+    opts.logger?.info('import', finalMsg);
+    saveCheckpoint(
+      failedArchives > 0 ? 'incomplete' : 'complete',
+      null,
+      0,
+      0,
+      0,
+      null,
+      targets.length,
+      finalMsg
+    );
+
     report({
       running: false,
-      phase: 'done',
+      phase: failedArchives > 0 ? 'incomplete' : 'done',
       archivesTotal: targets.length,
-      archivesDone: targets.length,
+      archivesDone: completedArchives,
+      archivesFailed: failedArchives,
       lastSyncAt: Date.now(),
       gamesFound: totalFound,
       gamesImported: totalImported,
       gamesSkipped: totalSkipped,
+      gamesErrors: totalErrors,
       gamesRemaining: 0,
-      message: `Fertig: ${totalImported} neue Partien importiert (${totalSkipped} bereits gespeichert).`,
+      message: finalMsg,
     });
 
     return {
       imported: totalImported,
       skipped: totalSkipped,
       found: totalFound,
+      errors: totalErrors,
+      failedArchives,
+      complete,
       cancelled: false,
       insertedIds: allInsertedIds,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
+      const msg = 'Import abgebrochen — alle gespeicherten 9er-Blöcke bleiben erhalten.';
+      saveCheckpoint('cancelled', null, 0, 0, 0, null, 0, msg);
       report({
         running: false,
         phase: 'cancelled',
         gamesFound: totalFound,
         gamesImported: totalImported,
         gamesSkipped: totalSkipped,
-        message: 'Import abgebrochen.',
+        gamesErrors: totalErrors,
+        message: msg,
       });
       return {
         imported: totalImported,
         skipped: totalSkipped,
         found: totalFound,
+        errors: totalErrors,
+        failedArchives,
+        complete: false,
         cancelled: true,
         insertedIds: allInsertedIds,
       };
     }
     const msg = err instanceof Error ? err.message : 'Unbekannter Importfehler.';
+    opts.logger?.error('import', 'Import abgebrochen mit Fehler', err);
+    saveCheckpoint('error', null, 0, 0, 0, null, 0, msg);
     report({
       running: false,
       phase: 'error',
       gamesFound: totalFound,
       gamesImported: totalImported,
       gamesSkipped: totalSkipped,
+      gamesErrors: totalErrors,
       message: msg,
       error: msg,
     });

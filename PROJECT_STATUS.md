@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.2.0`** (veröffentlicht als GitHub-Release **`v2.2.0`** inkl. beider Windows-EXEs, Tag auf Commit `6e6101c`)
-- **Aktueller Entwicklungsstand:** **`v2.2.0` vollständig abgeschlossen, getestet, smoke-getestet und auf GitHub Releases veröffentlicht.**
-- **Letzte Aktualisierung:** `2026-12-27T19:16+01:00`
-- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag kann sauber vom Stand `v2.2.0` starten.
+- **Aktuelle Programmversion:** **`2.3.0`** (Quellcode verifiziert; Windows-EXEs & GitHub-Release **`v2.3.0`** in Arbeit unter `REL-004`; letztes veröffentlichtes Release noch `v2.2.0`)
+- **Aktueller Entwicklungsstand:** Alle Stabilitäts-, Import-Checkpoint-, Abbruch-, Limit-Eingabe-, Logger- und Feedback-&-Diagnose-Änderungen für **`v2.3.0`** implementiert, per Unit-/Fehler-/Crash-Recovery-Suite (`30/30`) **und** live gegen die Chess.com-API (`877/877` Partien, `12/12` Archive, `0` Fehler, `0` Duplikate) verifiziert.
+- **Letzte Aktualisierung:** `2026-12-27T19:44+01:00`
+- **Aktuell bearbeiteter Bereich:** `REL-004` — Windows-Installer & Portable EXE `v2.3.0` bauen, smoke-testen und als GitHub-Release `v2.3.0` veröffentlichen.
 
 ---
 
@@ -15,49 +15,42 @@
 
 | Bereich | Status | Zusammenfassung |
 | --- | --- | --- |
-| **Desktop-Grundlage (Electron 40 + React 19 + Vite)** | `[x] DONE` | Vollständig lokal auf Windows, System-Tray, Single-Instance, Dark/Light/System Mode, Code-Splitting |
-| **Zentrale SQLite-Datenbank (`sigma-analysis.db`)** | `[x] DONE` | Schema `v4`, WAL, automatisches Backup vor Migration, `pgn_hash`, `opponent_name`-Index, `notifications` |
+| **Desktop-Grundlage (Electron 40 + React 19 + Vite)** | `[x] DONE` | Lokal auf Windows, System-Tray, Single-Instance, Dark/Light/System Mode, Global Crash-Logger |
+| **Zentrale SQLite-Datenbank (`sigma-analysis.db`)** | `[x] DONE` | Schema `v5`, WAL, automatisches Backup (`.pre-v5.bak`), `import_archives`, `import_errors`, `import_state`, `feedback_reports` |
+| **Absturzsicherer Chess.com-Vollimport (9er-Blöcke)** | `[x] DONE` | Keine versteckte 500/2000-Grenze, Checkpoints nach jedem 9er-Block, Retry bei `429`/`500`/`502`, Einzelfehler-Isolation, Live-Test: **`877/877`** (`12/12` Archive, `34,7 s`, `35 MB` Heap) |
+| **Warteschlange & Alle Hintergrundaufgaben abbrechen** | `[x] DONE` | Pausieren vs. Fortsetzen vs. Aktuelle abbrechen vs. Alle Analysen abbrechen vs. **Alle Hintergrundaufgaben abbrechen** (`autoRestartBlocked`) |
+| **Kontrolliertes Limit-Eingabefeld** | `[x] DONE` | Standard „Alle verfügbaren Partien“, optionales begrenztes Limit (`1000`/`2000`/etc.) ohne Zurückspringen auf `0` |
 | **Stockfish-19-Integration & CPU-Drosselung** | `[x] DONE` | Nativer Auto-Installer (`98,3 MB`), UCI-Diagnose, `1 Thread`, `128 MB`, `PRIORITY_LOW`, Duty-Cycle-Limit `10 %` |
-| **Vollständiger Chess.com-Import (ohne 500-Limit)** | `[x] DONE` | Alle Monatsarchive in **9er-Blöcken**, inkrementell, ETag/304/429, Catch-up bei ≥ 9 neuen Partien |
-| **Top-10-Analyselogik** | `[x] DONE` | P1 neueste Partie, P2 restliche 9 (Detailanalyse, MultiPV ≥ 2); ältere Analysen bleiben erhalten |
-| **Brilliant-Erkennung** | `[x] DONE` | Optimierte Opfererkennung (Weiß & Schwarz), Highlight-Karte, Negativkontrollen getestet |
-| **Statistiken & Rating-Zeiträume** | `[x] DONE` | Rapid/Blitz/Bullet getrennt, 8 Filter (`Heute` vs. `24h`, `48h`, `7T`, `1M`, `6M`, `1J`, `Alle`), Elo-Zuwachs & ehrliche Analyseabdeckung |
-| **Einklappbare Sidebar, Suche & Profil-Menü** | `[x] DONE` | Einklappbar, Mobile-Drawer, Live-SQLite-Gegnersuche, Profil-Menü unten |
-| **Benachrichtigungsglocke & Brilliant-Alerts** | `[x] DONE` | Persistente, deduplizierte `notifications`, Klick öffnet `/games/:id?ply=N`, optionale Windows-Toasts |
-| **Analyse teilen (HTML / PGN / PDF)** | `[x] DONE` | Datenschutzfreundlicher Einzelpartie-Export (offline SVG-Brett, annotiertes PGN, PDF) |
-| **Eröffnungen & Training** | `[x] DONE` | Gecachte Eröffnungsdetails (`23 ms`) mit interaktivem Beispielbrett; paginiertes Training (`6,7 ms`, 2.340+ Karten) |
-| **Dauerhaftes Projektgedächtnis** | `[x] DONE` | `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md`, `DECISIONS.md` angelegt |
-| **Release v2.2.0 (EXE + GitHub-Release)** | `[x] DONE` | Verifiziert: Installer (`105,78 MB`), Portable (`95,78 MB`), Smoke-Test bestanden, Release `v2.2.0` online |
+| **Top-10-Analyselogik & Brilliant-Erkennung** | `[x] DONE` | P1 neueste Partie, P2 restliche 9 (`MultiPV ≥ 2`), ältere Analysen bleiben erhalten |
+| **Statistiken & Rating-Zeiträume** | `[x] DONE` | Rapid/Blitz/Bullet getrennt, 8 Filter (`Heute`/`24h`/`48h`/`7T`/`1M`/`6M`/`1J`/`Alle`), Elo-Zuwachs & ehrliche Analyseabdeckung über **alle** importierten Partien |
+| **Sidebar, Suche, Glocke & Teilen** | `[x] DONE` | Einklappbar, SQLite-Gegnersuche, Profil-Menü, Brilliant-Glocke, HTML/PGN/PDF-Einzelpartie-Export |
+| **Feedback & Diagnose (`/feedback`)** | `[x] DONE` | 9 Kategorien, automatische Diagnosedaten + Logs, Username-Schwärzung (`PLAYER_REDACTED`), Vorschau & Bestätigung, ZIP/JSON/Markdown-Export, Verlauf & Ergebnis-Import |
+| **Release v2.3.0 (EXE + GitHub-Release)** | `[~] IN_PROGRESS` | Build & Release-Upload für `v2.3.0` stehen unmittelbar an (`REL-004`) |
 
 ---
 
 ## Aktuelle Aufgabe
-- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`REL-003`** (`[x] DONE`) — Windows-Installer & Portable EXE `v2.2.0` gebaut, smoke-getestet und auf GitHub Releases veröffentlicht.
+- **ID:** `REL-004` — Quellcode `v2.3.0` committen/pushen, Windows-EXEs bauen, smoke-testen, Git-Tag `v2.3.0` setzen & GitHub-Release veröffentlichen.
+- **Status:** `[~] IN_PROGRESS`
+- **Bereits erledigt:**
+  - `v2.3.0` komplett implementiert & verifiziert: `typecheck` (0 Fehler), `lint` (0 Fehler), `vitest` (`7/7` Dateien, `30/30` Tests inkl. 1.050-Partien-Crash-Recovery bei ~520 & HTTP `429`/`500`/`502`), `build` (Exit 0).
+  - Live-Benchmark auf temporärer DB gegen Chess.com (`withoutmax`): **`877/877`** Partien in `34,7 s`, `12/12` Archive fertig, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB; 2. Lauf: `0` neu / `687` übersprungen (`2026/12` via HTTP `304`), `0` Duplikate.
+- **Nächster Schritt:**
+  1. `v2.3.0` committen & auf `origin/main` pushen.
+  2. `npm.cmd run dist:win` ausführen.
+  3. Isolierten EXE-Smoke-Test mit Kopie der realen AppData-DB durchführen (`schema_version = 5`, `.pre-v5.bak` / `.legacy-backup`, neue Tabellen, PE-Version `2.3.0`).
+  4. Tag `v2.3.0` & GitHub-Release `v2.3.0` mit Installer + Portable EXE veröffentlichen & via `gh release view v2.3.0` verifizieren.
+  5. `REL-004` auf `[x] DONE` setzen und finalen Dokumentations-Commit pushen.
 
 ---
 
 ## Offene Probleme & Hinweise
-- **Alte laufende Portable-EXE:** Beim Smoke-Test lief noch `SIGMA-ANALYSE-Portable-2.0.0.exe` (Commit `a1413cd`, `4 Threads / 1024 MB`, > 5.755 s CPU-Zeit). Der Nutzer sollte sie über den System-Tray beenden und danach **`v2.2.0`** starten.
-- **Hinweis Vite-Chunk-Größe:** `dist-renderer/assets/index-*.js` liegt bei ~`785 kB` (gzip `234 kB`) — funktional unkritisch.
-- **Keine fehlgeschlagenen Tests** (`6/6` Testdateien, `27/27` Tests grün).
+- **Alte laufende Portable-EXE (`v2.0.0`):** Beim früheren Check lief auf dem PC noch `SIGMA-ANALYSE-Portable-2.0.0.exe` (Commit `a1413cd`, `backfillLimit: 500`, `4 Threads / 1024 MB`). Das erklärt maßgeblich, warum beim Nutzer weiterhin ~502–530 Partien auftraten (500 Standard + Varianten + einzelne neue Partien). Diese alte Instanz muss über den System-Tray beendet und durch **`v2.3.0`** ersetzt werden.
+- **Hinweis Vite-Chunk-Größe:** `dist-renderer/assets/index-*.js` liegt bei `786 kB` (gzip `235 kB`) — funktional unkritisch.
+- **Keine fehlgeschlagenen Tests** (`7/7` Testdateien, `30/30` Tests grün).
 
 ---
 
 ## Letzter sicherer Fortschritt
-- **Release-Commit / Tag:** `v2.2.0` → **`6e6101c`**
-- **GitHub-Release:** https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.2.0
-  - Installer (`110.921.776` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.2.0/SIGMA-ANALYSE.Setup.2.2.0.exe
-  - Portable (`100.435.352` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.2.0/SIGMA-ANALYSE-Portable-2.2.0.exe
-- **Verifizierter Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie):**
-  - `schema_version = 4`, `sigma-analysis.db` + `.legacy-backup` erzeugt, `notifications`-Tabelle vorhanden
-  - `504 / 504` Partien mit `opponent_name`-Index, `2.462` Trainingskarten, `31` Detailanalysen erhalten
-  - Einstellungen migriert: `{"threads":1,"hashMb":128,"cpuLimit":10,"profile":"balanced"}`
-- **Verifizierte Tests:** `typecheck` (0 Fehler), `lint` (0 Fehler), `vitest` (`6/6`, `27/27`), `dist:win` (Exit 0).
-
----
-
-## Nächste Schritte (für jede neue Sitzung)
-1. Bei einem neuen Auftrag zuerst `PROJECT_STATUS.md`, `PROJECT_CHECKLIST.md`, `AGENT_HANDOFF.md` & `DECISIONS.md` lesen.
-2. `git status -s` prüfen und mit realem Quellcode abgleichen.
-3. Optional für zukünftige Releases: Vite `manualChunks` aufteilen, um den `>500 kB`-Hinweis zu entfernen.
-4. Bei jeder veröffentlichten Änderung: Version in `package.json` erhöhen, `CHANGELOG.md` ergänzen, `dist:win` bauen, smoke-testen und neues GitHub-Release inkl. `.exe` erstellen.
+- **Letztes verifiziertes Release:** `v2.2.0` (`6e6101c`, Docs `8b705d0`).
+- **Aktueller Stand vor `v2.3.0`-Commit:** Alle `v2.3.0`-Änderungen lokal geprüft (`typecheck`, `lint`, `30/30` Tests, `build`, Live-Benchmark `877/877`).

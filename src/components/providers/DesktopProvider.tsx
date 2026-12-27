@@ -86,7 +86,7 @@ interface DesktopContextValue {
   connectProfile: (username: string, backfillLimit?: number) => Promise<void>;
   refreshProfile: () => Promise<void>;
   importGames: (opts: {
-    mode: 'backfill' | 'latest' | 'range' | 'all' | 'update';
+    mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
     limit?: number;
     fromMonth?: string;
     toMonth?: string;
@@ -314,7 +314,7 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const importGames = useCallback(
     async (opts: {
-      mode: 'backfill' | 'latest' | 'range' | 'all' | 'update';
+      mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
       limit?: number;
       fromMonth?: string;
       toMonth?: string;
@@ -323,9 +323,16 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       try {
         const res = await window.sigmaApi.importGames(opts);
         await refreshAllData();
-        if (!res.cancelled) {
+        if (res.cancelled) {
+          pushToast('Import pausiert — alle gespeicherten 9er-Blöcke bleiben erhalten.', 'warning');
+        } else if (!res.complete && res.failedArchives > 0) {
           pushToast(
-            `Import abgeschlossen: ${res.imported} neu (${res.skipped} bereits gespeichert).`,
+            `Synchronisierung unvollständig – ${res.failedArchives} Archiv(e) konnten nicht geladen werden (${res.imported} neu, ${res.skipped} vorhanden).`,
+            'warning'
+          );
+        } else {
+          pushToast(
+            `Import abgeschlossen: ${res.imported} neu, ${res.skipped} bereits gespeichert${res.errors > 0 ? `, ${res.errors} fehlerhaft übersprungen` : ''}.`,
             'success'
           );
         }

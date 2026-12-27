@@ -36,3 +36,8 @@ Dieses Protokoll dokumentiert größere Richtungsänderungen, damit keine veralt
 - **Grund:** Quellcode-Commits ohne aktualisierte Windows-EXE ließen Nutzer auf veralteten Builds (`v2.0.0` mit 4 Threads!).
 - **Regel:** Jedes offizielle Update erhöht `package.json`-Version, pflegt `CHANGELOG.md`, baut Installer + Portable EXE, smoke-testet sie und lädt beide auf GitHub Releases hoch.
 - **Status:** Aktiv seit `v2.1.0`.
+
+## DEC-007: Crash-sichere Import-Checkpoints & Zero-Dependency ZIP-Diagnose
+- **Grund:** Einzelne Archiv-Fehler (z. B. HTTP `500`/`502`/`429`) oder Prozessabbrüche ließen den Import abbrechen, ohne den Fortschritt pro Archiv/Block nachvollziehbar zu persistieren. Gleichzeitig fehlte ein lokales, datenschutzfreundliches Feedback- & Diagnosetool.
+- **Neue Lösung:** SQLite-Schema `v5` (`import_archives`, `import_errors`, `import_state`, `feedback_reports`), Block-Checkpoints nach jedem 9er-Block mit `mode: 'resume'`, `autoRestartBlocked`-Stoppflag bei „Alle Hintergrundaufgaben abbrechen“, globaler Crash-Logger (`logs/sigma-analyse.log`) sowie reiner Pure-TS-ZIP-Writer (`electron/zipBuilder.ts`) ohne zusätzliche npm-Abhängigkeiten.
+- **Status:** Aktiv seit `v2.3.0`.

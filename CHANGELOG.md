@@ -2,6 +2,34 @@
 
 Alle wesentlichen Änderungen an **SIGMA-ANALYSE** (`Maxknuff/SIGMAANALYSE`) werden hier versioniert dokumentiert.
 
+## [2.3.0] — 2026-12-27
+
+### Behoben (Stabilität & Absturzsicherheit)
+- **Ursache für Hängenbleiben bei ~502–530 Partien & Abstürze behoben**:
+  - Die bisherige Fehlerbehandlung brach bei einem einzelnen fehlgeschlagenen Monatsarchiv (z. B. HTTP `500`/`502`/`429`) den gesamten Import ab; gleichzeitig fehlten persistente Archivstatus- & Block-Checkpoints.
+  - Neue SQLite-Tabellen (`schema_version = 5`, automatisches `.pre-v5.bak`-Backup): `import_archives`, `import_errors`, `import_state` und `feedback_reports`.
+  - Nach jedem **9er-Block** (`IMPORT_BATCH_SIZE = 9`): SQLite-Transaktion + persistenter Checkpoint + Event-Loop-Yield (`setImmediate`), sodass die UI flüssig bleibt und der Arbeitsspeicher auch bei 1.000–5.000+ Partien flach bleibt.
+  - **Wiederaufnahme (`mode: 'resume'`)**: Abgebrochene oder abgestürzte Importe starten exakt ab dem letzten gespeicherten Checkpoint ohne Duplikate.
+  - **Fehlerhafte Einzelpartien** werden isoliert in `import_errors` gespeichert (inkl. Retry-Button), ohne den Gesamtimport abzubrechen.
+  - **Ehrlicher Abschlussstatus**: unterscheidet klar zwischen *„Gesamthistorie vollständig synchronisiert“* und *„Synchronisierung unvollständig – X Archive konnten nicht geladen werden“* (HTTP `502` wird nicht mehr mit 502 Partien verwechselt).
+- **Warteschlange & Abbrechen repariert**:
+  - Klare Trennung zwischen **Pausieren**, **Fortsetzen**, **Aktuelle abbrechen**, **Alle Analysen abbrechen** und **Alle Hintergrundaufgaben abbrechen** (mit Bestätigung).
+  - Setzt `autoRestartBlocked = true`, stoppt Import/Sync/Stockfish sofort und bewahrt alle gespeicherten Partien und abgeschlossenen Analysen.
+- **Kontrolliertes Limit-Eingabefeld** in den Einstellungen: Standard ist *„Alle verfügbaren Partien“*, optionales begrenztes Limit als sauber kontrolliertes Text-Zahlenfeld (`1000`, `2000` usw., kein sofortiges Zurücksetzen auf `0` beim Tippen).
+
+### Neu
+- **Feedback & Diagnose (`/feedback`)**:
+  - Lokale Fehler- & Verbesserungsvorschläge mit 9 Kategorien, automatischer Sammlung technischer Diagnosedaten (Version, OS, RAM, DB-Status, Archivstatus, letzter Fehler/Stacktrace, Engine-Daten, Logs).
+  - **Datenschutz standardmäßig aktiv**: Benutzername geschwärzt (`PLAYER_REDACTED`), keine Passwörter/Tokens/PGNs, Vorschau + ausdrückliche Bestätigung vor jedem Export.
+  - Export als **ZIP** (reiner Zero-Dependency-ZIP-Writer inkl. JSON, Markdown & Logtail), **JSON**, **Markdown** oder Zwischenablage.
+  - Lokaler **Feedbackverlauf** + Import strukturierter JSON-Ergebnisberichte.
+- **Globaler Crash- & Laufzeitlogger** (`%APPDATA%\SIGMA-ANALYSE\logs\sigma-analyse.log`) für `uncaughtException`, `unhandledRejection` und `render-process-gone`.
+
+### Tests
+- Neue verpflichtende Stabilitäts-Testsuite (`tests/v230Stability.test.ts`): 1.050 Partien über 12 Archive, Abbruch & Fortsetzung in der Zone 500–530 ohne Duplikate, HTTP `429`/`500`/`502`/JSON-/Netzwerkfehler, fehlerhafte Einzel-PGNs, `cancelAllAnalyses` / `cancelAllQueueJobs`, ZIP-Header/CRC32, Feedback-CRUD und Zeitraumfilter.
+
+---
+
 ## [2.2.0] — 2026-12-27
 
 ### Neu

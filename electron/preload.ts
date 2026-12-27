@@ -25,6 +25,9 @@ const api: SigmaDesktopApi = {
   refreshProfile: () => ipcRenderer.invoke('chesscom:refreshProfile'),
   importGames: (opts) => ipcRenderer.invoke('chesscom:import', opts),
   cancelImport: () => ipcRenderer.invoke('chesscom:cancelImport'),
+  getImportDiagnostics: () => ipcRenderer.invoke('chesscom:importDiagnostics'),
+  retryImportError: (errorId) => ipcRenderer.invoke('chesscom:retryImportError', errorId),
+  clearImportErrors: () => ipcRenderer.invoke('chesscom:clearImportErrors'),
   importManualPgn: (rawPgn) => ipcRenderer.invoke('pgn:importManual', rawPgn),
 
   getProfile: (username) => ipcRenderer.invoke('db:getProfile', username),
@@ -58,6 +61,8 @@ const api: SigmaDesktopApi = {
   pauseQueue: () => ipcRenderer.invoke('queue:pause'),
   resumeQueue: () => ipcRenderer.invoke('queue:resume'),
   cancelCurrentAnalysis: () => ipcRenderer.invoke('queue:cancelCurrent'),
+  cancelAllAnalyses: () => ipcRenderer.invoke('queue:cancelAll'),
+  cancelAllBackgroundTasks: () => ipcRenderer.invoke('queue:cancelAllBackground'),
   enqueuePendingBackfill: (limit) => ipcRenderer.invoke('queue:enqueueBackfill', limit),
   enqueueAllUnanalyzed: () => ipcRenderer.invoke('queue:enqueueAll'),
   enqueueDeepPass: (limit) => ipcRenderer.invoke('queue:enqueueDeepPass', limit),
@@ -71,6 +76,18 @@ const api: SigmaDesktopApi = {
   rebuildTrainerCards: () => ipcRenderer.invoke('trainer:rebuild'),
   getTrainingDiagnostics: () => ipcRenderer.invoke('trainer:diagnostics'),
   saveTrainerCard: (card) => ipcRenderer.invoke('trainer:saveCard', card),
+
+  getFeedbackReports: () => ipcRenderer.invoke('feedback:list'),
+  createFeedbackReport: (input) => ipcRenderer.invoke('feedback:create', input),
+  previewDiagnosticBundle: (redactUsername, category, description) =>
+    ipcRenderer.invoke('feedback:preview', redactUsername, category, description),
+  updateFeedbackStatus: (id, status, resolutionNote, resolvedInVersion) =>
+    ipcRenderer.invoke('feedback:updateStatus', id, status, resolutionNote, resolvedInVersion),
+  deleteFeedbackReport: (id) => ipcRenderer.invoke('feedback:delete', id),
+  exportDiagnosticZip: (bundle) => ipcRenderer.invoke('feedback:exportZip', bundle),
+  exportDiagnosticJson: (bundle) => ipcRenderer.invoke('feedback:exportJson', bundle),
+  exportDiagnosticMarkdown: (bundle) => ipcRenderer.invoke('feedback:exportMarkdown', bundle),
+  importFeedbackResultJson: () => ipcRenderer.invoke('feedback:importResultJson'),
 
   backupDatabase: () => ipcRenderer.invoke('backup:db'),
   restoreDatabase: () => ipcRenderer.invoke('backup:restoreDb'),

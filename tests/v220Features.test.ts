@@ -60,7 +60,7 @@ describe('SIGMA-ANALYSE v2.2.0 features', () => {
     const dbPath = path.join(tmpDir, 'sigma-analysis.db');
     try {
       const db = new LocalDatabase(dbPath);
-      expect(DB_SCHEMA_VERSION).toBe(4);
+      expect(DB_SCHEMA_VERSION).toBeGreaterThanOrEqual(4);
       expect(DETAILED_WINDOW_LIMIT).toBe(10);
       db.saveSettings({ ...db.getSettings(), username: 'withoutmax' });
 

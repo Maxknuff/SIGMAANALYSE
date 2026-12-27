@@ -24,6 +24,7 @@ import {
 } from './stockfishEngine';
 import type { StockfishManager } from './stockfishManager';
 import { importChessComArchiveGames, syncProfile } from './chesscomClient';
+import type { AppLogger } from './logger';
 
 function readBuildMeta(): { appName: string; appVersion: string; buildDate: string; gitCommit: string } {
   return {
@@ -42,6 +43,7 @@ export class BackgroundQueueManager {
 
   private loopRunning = false;
   private paused = false;
+  private autoRestartBlocked = false;
   private suspendedBySystem = false;
   private currentAbort: AbortController | null = null;
   private syncAbort: AbortController | null = null;
@@ -92,6 +94,7 @@ export class BackgroundQueueManager {
       onImportProgress: (p: ImportProgress) => void;
       onDataChanged: (reason?: string) => void;
       onNotification?: (n: AppNotification, showNative?: boolean) => void;
+      logger?: AppLogger;
     }
   ) {
     this.lastSyncAt = this.db.getKv<number>('last_chesscom_sync_at');
@@ -230,6 +233,7 @@ export class BackgroundQueueManager {
     return {
       running: this.loopRunning && !this.paused && !this.suspendedBySystem,
       paused: this.paused || this.suspendedBySystem,
+      autoRestartBlocked: this.autoRestartBlocked,
       mode,
       activePhase: this.currentPhase,
       activeProfile: this.currentProfile,
@@ -442,21 +446,30 @@ export class BackgroundQueueManager {
           username: settings.username,
           mode: 'all',
           signal: ctrl.signal,
+          logger: this.hooks.logger,
           onProgress: this.hooks.onImportProgress,
         });
-        this.db.setKv('last_full_archive_sync_at', Date.now());
-        this.db.setKv('new_games_since_full_sync', 0);
+        if (fullRes.complete && !fullRes.cancelled) {
+          this.db.setKv('last_full_archive_sync_at', Date.now());
+          this.db.setKv('new_games_since_full_sync', 0);
+        }
         if (fullRes.imported > 0) {
           this.emitNotification({
             id: `fullsync:${Date.now()}:${fullRes.imported}`,
             kind: 'import',
-            title: `Vollimport abgeschlossen (+${fullRes.imported} Partien)`,
-            body: `Alle verfügbaren Chess.com-Monatsarchive wurden lokal gespeichert.`,
+            title: fullRes.complete
+              ? `Vollimport abgeschlossen (+${fullRes.imported} Partien)`
+              : `Vollimport unvollständig (+${fullRes.imported} Partien)`,
+            body: fullRes.complete
+              ? `Alle verfügbaren Chess.com-Monatsarchive wurden lokal gespeichert.`
+              : `${fullRes.failedArchives} Archiv(e) konnten nicht geladen werden — jederzeit fortsetzbar.`,
             createdAt: Date.now(),
           });
           this.hooks.onDataChanged('games');
         }
-        this.syncStatusMessage = `Vollarchiv aktuell (${fullRes.found} geprüft, ${fullRes.imported} neu).`;
+        this.syncStatusMessage = fullRes.complete
+          ? `Gesamthistorie vollständig synchronisiert (${fullRes.found} geprüft, ${fullRes.imported} neu).`
+          : `Synchronisierung unvollständig – ${fullRes.failedArchives} Archiv(e) fehlgeschlagen.`;
       } else {
         this.db.setKv('new_games_since_full_sync', pendingSinceFull);
         this.syncStatusMessage =
@@ -465,8 +478,10 @@ export class BackgroundQueueManager {
             : 'Aktuell (frische Partien erscheinen ggf. leicht verzögert durch Chess.com-Caching).';
       }
 
-      // Always ensure the newest 10 games are queued for detailed analysis!
-      this.enqueuePendingBackfill();
+      // Always ensure the newest 10 games are queued UNLESS user explicitly clicked Cancel All!
+      if (!this.autoRestartBlocked) {
+        this.enqueuePendingBackfill();
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Aktualisierung fehlgeschlagen.';
       this.syncStatusMessage = `Sync-Hinweis: ${msg}`;
@@ -516,7 +531,7 @@ export class BackgroundQueueManager {
 
     const total = added1 + added2;
     this.emit(true);
-    if ((total > 0 || this.db.getQueueCounts().pending > 0) && !this.paused) {
+    if ((total > 0 || this.db.getQueueCounts().pending > 0) && !this.paused && !this.autoRestartBlocked) {
       void this.startLoop();
     }
     return total;
@@ -589,11 +604,13 @@ export class BackgroundQueueManager {
     });
     this.emit(true);
     this.paused = false;
+    this.autoRestartBlocked = false;
     void this.startLoop();
   }
 
   start(): void {
     this.paused = false;
+    this.autoRestartBlocked = false;
     this.suspendedBySystem = false;
     this.emit(true);
     void this.startLoop();
@@ -603,12 +620,17 @@ export class BackgroundQueueManager {
     this.paused = true;
     this.engine?.abortSearch();
     this.stopEngineCpuMonitor();
+    this.syncStatusMessage = 'Analyse pausiert.';
+    this.hooks.logger?.info('queue', 'Analyse pausiert.');
     this.emit(true);
   }
 
   resume(): void {
     this.paused = false;
+    this.autoRestartBlocked = false;
     this.suspendedBySystem = false;
+    this.syncStatusMessage = 'Analyse fortgesetzt.';
+    this.hooks.logger?.info('queue', 'Analyse fortgesetzt.');
     this.emit(true);
     void this.startLoop();
   }
@@ -623,7 +645,7 @@ export class BackgroundQueueManager {
   onSystemResume(): void {
     this.suspendedBySystem = false;
     this.emit(true);
-    if (!this.paused) {
+    if (!this.paused && !this.autoRestartBlocked) {
       void this.startLoop();
     }
   }
@@ -633,7 +655,53 @@ export class BackgroundQueueManager {
       this.db.updateQueueItem(this.currentGameId, this.currentProfile, { status: 'cancelled' });
     }
     this.currentAbort?.abort();
+    this.hooks.logger?.info('queue', `Aktuelle Analyse abgebrochen (${this.currentGameId ?? 'keine'}).`);
     this.emit(true);
+  }
+
+  /**
+   * Cancels ALL running & pending analysis jobs, kills Stockfish, blocks automatic restart,
+   * and preserves ALL imported games and already completed analyses!
+   */
+  cancelAllAnalyses(): number {
+    this.autoRestartBlocked = true;
+    this.paused = true;
+    this.currentAbort?.abort();
+    const cancelledCount = this.db.cancelAllQueueJobs();
+    this.currentGameId = null;
+    this.currentProfile = null;
+    this.currentPhase = 0;
+    this.currentOpponent = null;
+    this.currentPly = 0;
+    this.totalPlies = 0;
+    this.currentDepth = 0;
+    this.currentNps = 0;
+    this.stopEngineCpuMonitor();
+    if (this.engine) {
+      this.engine.stopAndKill();
+      this.engine = null;
+    }
+    this.syncStatusMessage = 'Alle Analysen wurden abgebrochen.';
+    this.hooks.logger?.info('queue', `Alle Analysen abgebrochen (${cancelledCount} Jobs).`);
+    this.emit(true);
+    return cancelledCount;
+  }
+
+  /**
+   * Stops EVERY background task: active Chess.com sync, auto-watch timer, live eval,
+   * active & pending Stockfish jobs. Preserves all already-saved games & analyses!
+   */
+  cancelAllBackgroundTasks(): number {
+    this.stopAutoWatchTimer();
+    this.syncAbort?.abort();
+    this.liveEngine?.abortSearch();
+    this.liveEngine?.stopAndKill();
+    this.liveEngine = null;
+    const cancelledCount = this.cancelAllAnalyses();
+    this.syncStatusMessage = 'Alle Hintergrundaufgaben wurden beendet.';
+    this.hooks.logger?.info('system', 'Alle Hintergrundaufgaben wurden durch den Benutzer beendet.');
+    this.emit(true);
+    return cancelledCount;
   }
 
   resetQueue(): void {

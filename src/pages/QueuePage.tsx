@@ -36,6 +36,7 @@ export const QueuePage: React.FC = () => {
   } = useDesktop();
 
   const [loadingMore, setLoadingMore] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   if (!hydrated) return null;
   if (!settings.username) return <DesktopOnboarding />;
@@ -149,7 +150,10 @@ export const QueuePage: React.FC = () => {
             )}
             <button
               type="button"
-              onClick={() => void window.sigmaApi?.cancelCurrentAnalysis()}
+              onClick={() => {
+                void window.sigmaApi?.cancelCurrentAnalysis();
+                setStatusNotice('Aktuelle Analyse wurde abgebrochen.');
+              }}
               disabled={!st?.currentGameId}
               className="inline-flex items-center gap-1.5 rounded-2xl bg-rose-500/12 px-3.5 py-2 font-semibold text-rose-700 disabled:opacity-40 dark:text-rose-300"
             >
@@ -158,9 +162,40 @@ export const QueuePage: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
+                await window.sigmaApi?.cancelAllAnalyses();
+                await refreshQueueEntries(40, 0);
+                setStatusNotice('Alle Analysen wurden abgebrochen.');
+                pushToast('Alle Analysen abgebrochen. Gespeicherte Ergebnisse bleiben erhalten.', 'info');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-rose-500/18 px-3.5 py-2 font-semibold text-rose-800 dark:text-rose-200"
+            >
+              Alle Analysen abbrechen
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (
+                  window.confirm(
+                    'Alle laufenden und ausstehenden Hintergrundaufgaben (Import, Sync & Stockfish) wirklich beenden? Bereits gespeicherte Partien und Analysen bleiben erhalten.'
+                  )
+                ) {
+                  await window.sigmaApi?.cancelAllBackgroundTasks();
+                  await refreshQueueEntries(40, 0);
+                  setStatusNotice('Alle Hintergrundaufgaben wurden beendet.');
+                  pushToast('Alle Hintergrundaufgaben wurden beendet.', 'warning');
+                }
+              }}
+              className="rounded-2xl border border-rose-500/40 bg-rose-600 px-3.5 py-2 font-semibold text-white hover:bg-rose-700"
+            >
+              Alle Hintergrundaufgaben abbrechen
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
                 if (window.confirm('Warteschlangen-Einträge zurücksetzen? Bereits fertige Analysen bleiben erhalten.')) {
                   await window.sigmaApi?.resetQueue();
                   await refreshQueueEntries(40, 0);
+                  setStatusNotice('Warteschlange zurückgesetzt.');
                 }
               }}
               className="glass-pill inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 font-semibold text-[var(--text-secondary)]"
@@ -169,6 +204,12 @@ export const QueuePage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {(statusNotice || st?.autoRestartBlocked) && (
+          <div className="rounded-2xl bg-slate-900/5 px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] dark:bg-white/6">
+            {statusNotice || st?.syncStatusMessage || 'Automatischer Neustart pausiert — zum Fortfahren auf „Analyse starten“ klicken.'}
+          </div>
+        )}
 
         {!stockfishStatus?.installed && (
           <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">

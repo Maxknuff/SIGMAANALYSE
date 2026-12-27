@@ -12,6 +12,7 @@ import {
   ListChecks,
   LogOut,
   Menu,
+  MessageSquarePlus,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -35,6 +36,7 @@ const NAV_ITEMS = [
   { href: '/openings', label: 'Eröffnungen', icon: BookOpen },
   { href: '/training', label: 'Training', icon: GraduationCap },
   { href: '/statistics', label: 'Statistiken', icon: BarChart3 },
+  { href: '/feedback', label: 'Feedback & Diagnose', icon: MessageSquarePlus },
   { href: '/settings', label: 'Einstellungen', icon: Settings },
 ];
 

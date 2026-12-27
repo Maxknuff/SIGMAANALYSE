@@ -9,7 +9,15 @@ import type {
   AppSettings,
   CompactAnalysis,
   EngineIntensity,
+  FeedbackCategory,
+  FeedbackReport,
+  FeedbackStatus,
   GameSearchHit,
+  ImportArchiveRecord,
+  ImportArchiveStatus,
+  ImportCheckpointState,
+  ImportDiagnosticsSummary,
+  ImportErrorRecord,
   OpeningDetailSummary,
   PlayerColor,
   QueueEntry,
@@ -25,7 +33,7 @@ import type {
 } from '@/types/chess';
 import { computeOpeningStats, type OpeningStatRow } from '@/lib/stats/analytics';
 
-export const DB_SCHEMA_VERSION = 4;
+export const DB_SCHEMA_VERSION = 5;
 export const DETAILED_WINDOW_LIMIT = 10; // Newest 10 games auto-analyzed in full detail!
 export const CENTRAL_DB_FILENAME = 'sigma-analysis.db';
 export const LEGACY_DB_FILENAME = 'sigma-analyse.sqlite';
@@ -190,7 +198,8 @@ export function createDefaultSettings(): AppSettings {
   const preset = getResourcePreset('balanced', cores, totalRamMb);
   return {
     username: '',
-    backfillLimit: 0, // 0 = import ALL available Chess.com games (no 500 cap!)
+    importMode: 'all', // Default: import ALL available Chess.com games!
+    backfillLimit: 0, // 0 = unlimited when importMode === 'all'
     autoMode: 'backfill_then_watch',
     autoCheckNewGames: true,
     autoCheckIntervalMinutes: 15,
@@ -532,7 +541,86 @@ export class LocalDatabase {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(read, created_at DESC);
+
+      -- v2.3.0 (Schema v5): crash-safe import archive tracking, single-game errors, checkpoints & feedback history
+      CREATE TABLE IF NOT EXISTS import_archives (
+        key TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        month INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        http_status INTEGER,
+        games_in_archive INTEGER NOT NULL DEFAULT 0,
+        processed_count INTEGER NOT NULL DEFAULT 0,
+        imported_count INTEGER NOT NULL DEFAULT 0,
+        skipped_count INTEGER NOT NULL DEFAULT 0,
+        error_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_block_index INTEGER NOT NULL DEFAULT 0,
+        total_blocks INTEGER NOT NULL DEFAULT 0,
+        etag TEXT,
+        last_modified TEXT,
+        last_fetched_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_archives_user ON import_archives(username, label DESC);
+
+      CREATE TABLE IF NOT EXISTS import_errors (
+        id TEXT PRIMARY KEY,
+        game_id TEXT NOT NULL,
+        archive_key TEXT NOT NULL,
+        date_iso TEXT,
+        reason TEXT NOT NULL,
+        raw_payload TEXT,
+        retries INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_errors_archive ON import_errors(archive_key, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS import_state (
+        username TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS feedback_reports (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL,
+        description TEXT NOT NULL,
+        app_version TEXT NOT NULL,
+        build_commit TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        exported_at INTEGER,
+        resolution_note TEXT,
+        resolved_in_version TEXT,
+        redacted INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback_reports(created_at DESC);
     `);
+
+    // Recover any interrupted 'running' import checkpoint cleanly as 'paused' on startup
+    const runningImports = this.db
+      .prepare(`SELECT username, payload_json FROM import_state`)
+      .all() as Array<{ username: string; payload_json: string }>;
+    for (const row of runningImports) {
+      try {
+        const st = JSON.parse(row.payload_json) as ImportCheckpointState;
+        if (st.status === 'running') {
+          st.status = 'paused';
+          st.message = 'Import wurde unterbrochen und kann ab dem letzten Checkpoint fortgesetzt werden.';
+          st.updatedAt = Date.now();
+          this.db
+            .prepare(`UPDATE import_state SET payload_json = ?, updated_at = ? WHERE username = ?`)
+            .run(JSON.stringify(st), st.updatedAt, row.username);
+        }
+      } catch {
+        // ignore corrupt state row
+      }
+    }
 
     const nowTs = Date.now();
     this.db
@@ -609,7 +697,11 @@ export class LocalDatabase {
     const clean: AppSettings = {
       ...next,
       username: (next.username ?? '').trim().toLowerCase(),
-      backfillLimit: Math.max(0, Math.min(50000, Math.round(next.backfillLimit || 0))),
+      importMode: next.importMode === 'limited' ? 'limited' : 'all',
+      backfillLimit:
+        next.importMode === 'limited'
+          ? Math.max(1, Math.min(100000, Math.round(next.backfillLimit || 0)))
+          : 0,
       cpuLimitPercent: Math.max(3, Math.min(100, Math.round(next.cpuLimitPercent || 10))),
       engineThreads: Math.max(1, Math.min(64, Math.round(next.engineThreads || 1))),
       engineHashMb: Math.max(16, Math.min(8192, Math.round(next.engineHashMb || 128))),
@@ -943,6 +1035,341 @@ export class LocalDatabase {
 
   deleteNotification(id: string): void {
     this.db.prepare(`DELETE FROM notifications WHERE id = ?`).run(id);
+  }
+
+  // ---- Crash-Safe Import Archives, Checkpoints & Single-Game Errors (v2.3.0) ----
+  saveImportArchive(entry: ImportArchiveRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO import_archives (
+          key, username, year, month, label, status, http_status,
+          games_in_archive, processed_count, imported_count, skipped_count, error_count,
+          last_error, last_block_index, total_blocks, etag, last_modified, last_fetched_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           status = excluded.status,
+           http_status = excluded.http_status,
+           games_in_archive = excluded.games_in_archive,
+           processed_count = excluded.processed_count,
+           imported_count = excluded.imported_count,
+           skipped_count = excluded.skipped_count,
+           error_count = excluded.error_count,
+           last_error = excluded.last_error,
+           last_block_index = excluded.last_block_index,
+           total_blocks = excluded.total_blocks,
+           etag = COALESCE(excluded.etag, import_archives.etag),
+           last_modified = COALESCE(excluded.last_modified, import_archives.last_modified),
+           last_fetched_at = excluded.last_fetched_at,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        entry.key,
+        entry.username.toLowerCase(),
+        entry.year,
+        entry.month,
+        entry.label,
+        entry.status,
+        entry.httpStatus,
+        entry.gamesInArchive,
+        entry.processedCount,
+        entry.importedCount,
+        entry.skippedCount,
+        entry.errorCount,
+        entry.lastError,
+        entry.lastBlockIndex,
+        entry.totalBlocks,
+        entry.etag,
+        entry.lastModified,
+        entry.lastFetchedAt,
+        entry.updatedAt || Date.now()
+      );
+  }
+
+  getImportArchive(username: string, year: number, month: number): ImportArchiveRecord | null {
+    const key = `${username.toLowerCase()}:${year}/${String(month).padStart(2, '0')}`;
+    const r = this.db
+      .prepare(`SELECT * FROM import_archives WHERE key = ?`)
+      .get(key) as Record<string, any> | undefined;
+    return r ? this.mapImportArchiveRow(r) : null;
+  }
+
+  getImportArchives(username: string): ImportArchiveRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM import_archives WHERE username = ? ORDER BY label DESC`)
+      .all(username.toLowerCase()) as Array<Record<string, any>>;
+    return rows.map((r) => this.mapImportArchiveRow(r));
+  }
+
+  private mapImportArchiveRow(r: Record<string, any>): ImportArchiveRecord {
+    return {
+      key: String(r.key),
+      username: String(r.username),
+      year: Number(r.year),
+      month: Number(r.month),
+      label: String(r.label),
+      status: r.status as ImportArchiveStatus,
+      httpStatus: typeof r.http_status === 'number' ? r.http_status : null,
+      gamesInArchive: Number(r.games_in_archive ?? 0),
+      processedCount: Number(r.processed_count ?? 0),
+      importedCount: Number(r.imported_count ?? 0),
+      skippedCount: Number(r.skipped_count ?? 0),
+      errorCount: Number(r.error_count ?? 0),
+      lastError: r.last_error ?? null,
+      lastBlockIndex: Number(r.last_block_index ?? 0),
+      totalBlocks: Number(r.total_blocks ?? 0),
+      etag: r.etag ?? null,
+      lastModified: r.last_modified ?? null,
+      lastFetchedAt: Number(r.last_fetched_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  }
+
+  saveImportCheckpoint(state: ImportCheckpointState): void {
+    const clean: ImportCheckpointState = {
+      ...state,
+      username: state.username.toLowerCase(),
+      updatedAt: Date.now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO import_state (username, payload_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(username) DO UPDATE SET
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(clean.username, JSON.stringify(clean), clean.updatedAt);
+  }
+
+  getImportCheckpoint(username: string): ImportCheckpointState | null {
+    const row = this.db
+      .prepare(`SELECT payload_json FROM import_state WHERE username = ?`)
+      .get(username.toLowerCase()) as { payload_json: string } | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.payload_json) as ImportCheckpointState;
+    } catch {
+      return null;
+    }
+  }
+
+  recordImportError(err: {
+    id: string;
+    gameId: string;
+    archiveKey: string;
+    dateIso: string | null;
+    reason: string;
+    rawPayload?: string;
+  }): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO import_errors (
+          id, game_id, archive_key, date_iso, reason, raw_payload, retries, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           reason = excluded.reason,
+           retries = import_errors.retries + 1,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        err.id,
+        err.gameId,
+        err.archiveKey,
+        err.dateIso,
+        err.reason.slice(0, 600),
+        err.rawPayload ? err.rawPayload.slice(0, 12000) : null,
+        now,
+        now
+      );
+  }
+
+  getImportErrors(limit = 100): ImportErrorRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM import_errors ORDER BY updated_at DESC LIMIT ?`)
+      .all(Math.max(1, Math.min(500, limit))) as Array<Record<string, any>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      gameId: String(r.game_id),
+      archiveKey: String(r.archive_key),
+      dateIso: r.date_iso ?? null,
+      reason: String(r.reason),
+      rawPayload: r.raw_payload ?? undefined,
+      retries: Number(r.retries ?? 0),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  getImportErrorById(id: string): ImportErrorRecord | null {
+    const r = this.db
+      .prepare(`SELECT * FROM import_errors WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      gameId: String(r.game_id),
+      archiveKey: String(r.archive_key),
+      dateIso: r.date_iso ?? null,
+      reason: String(r.reason),
+      rawPayload: r.raw_payload ?? undefined,
+      retries: Number(r.retries ?? 0),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  deleteImportError(id: string): void {
+    this.db.prepare(`DELETE FROM import_errors WHERE id = ?`).run(id);
+  }
+
+  clearImportErrors(): void {
+    this.db.prepare(`DELETE FROM import_errors`).run();
+  }
+
+  getImportDiagnostics(username: string): ImportDiagnosticsSummary {
+    const lower = (username || '').trim().toLowerCase();
+    const checkpoint = lower ? this.getImportCheckpoint(lower) : null;
+    const archives = lower ? this.getImportArchives(lower) : [];
+    const errors = this.getImportErrors(100);
+    const totalStoredGames = lower ? this.getGameCounts(lower).imported : 0;
+    const lastFullSyncAt = this.getKv<number>('last_full_archive_sync_at');
+    const lastIncrementalSyncAt = this.getKv<number>('last_chesscom_sync_at');
+
+    const archivesCompleted = archives.filter((a) => a.status === 'completed').length;
+    const archivesPartial = archives.filter((a) => a.status === 'partial').length;
+    const archivesFailed = archives.filter((a) => a.status === 'failed').length;
+    const archivesPending = archives.filter((a) => a.status === 'pending').length;
+
+    const hasIncompleteImport =
+      archivesPartial > 0 ||
+      archivesFailed > 0 ||
+      archivesPending > 0 ||
+      checkpoint?.status === 'paused' ||
+      checkpoint?.status === 'incomplete' ||
+      checkpoint?.status === 'cancelled';
+
+    let statusHeadline = 'Noch keine Synchronisierung durchgeführt.';
+    if (checkpoint?.status === 'running') {
+      statusHeadline = checkpoint.message || 'Synchronisierung läuft…';
+    } else if (archivesFailed > 0) {
+      statusHeadline = `Synchronisierung unvollständig – ${archivesFailed} Archiv(e) konnten nicht geladen werden.`;
+    } else if (archivesPartial > 0 || archivesPending > 0) {
+      statusHeadline = `Synchronisierung unvollständig – ${archivesPartial + archivesPending} Archiv(e) noch offen.`;
+    } else if (archives.length > 0 && archivesCompleted === archives.length) {
+      statusHeadline = `Gesamthistorie vollständig synchronisiert (${archivesCompleted} Archive, ${totalStoredGames} Partien gespeichert).`;
+    } else if (totalStoredGames > 0) {
+      statusHeadline = `${totalStoredGames} Partien lokal gespeichert — Archivstatus noch nicht vollständig geprüft.`;
+    }
+
+    return {
+      checkpoint,
+      archives,
+      archivesTotal: archives.length,
+      archivesCompleted,
+      archivesPartial,
+      archivesFailed,
+      archivesPending,
+      errors,
+      totalStoredGames,
+      lastFullSyncAt,
+      lastIncrementalSyncAt,
+      hasIncompleteImport,
+      statusHeadline,
+    };
+  }
+
+  // ---- Local Feedback & Diagnostics History (v2.3.0) ----
+  saveFeedbackReport(report: FeedbackReport): void {
+    this.db
+      .prepare(
+        `INSERT INTO feedback_reports (
+          id, category, description, app_version, build_commit, status,
+          exported_at, resolution_note, resolved_in_version, redacted, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           exported_at = COALESCE(excluded.exported_at, feedback_reports.exported_at),
+           resolution_note = COALESCE(excluded.resolution_note, feedback_reports.resolution_note),
+           resolved_in_version = COALESCE(excluded.resolved_in_version, feedback_reports.resolved_in_version),
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        report.id,
+        report.category,
+        report.description,
+        report.appVersion,
+        report.buildCommit,
+        report.status,
+        report.exportedAt,
+        report.resolutionNote,
+        report.resolvedInVersion,
+        report.redacted ? 1 : 0,
+        report.createdAt,
+        report.updatedAt || Date.now()
+      );
+  }
+
+  getFeedbackReports(limit = 100): FeedbackReport[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM feedback_reports ORDER BY created_at DESC LIMIT ?`)
+      .all(Math.max(1, Math.min(300, limit))) as Array<Record<string, any>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      category: r.category as FeedbackCategory,
+      description: String(r.description),
+      appVersion: String(r.app_version),
+      buildCommit: String(r.build_commit),
+      status: r.status as FeedbackStatus,
+      exportedAt: typeof r.exported_at === 'number' ? r.exported_at : null,
+      resolutionNote: r.resolution_note ?? null,
+      resolvedInVersion: r.resolved_in_version ?? null,
+      redacted: r.redacted === 1,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  updateFeedbackStatus(
+    id: string,
+    status: FeedbackStatus,
+    resolutionNote?: string,
+    resolvedInVersion?: string
+  ): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE feedback_reports
+         SET status = ?,
+             exported_at = CASE WHEN ? = 'exported' THEN COALESCE(exported_at, ?) ELSE exported_at END,
+             resolution_note = COALESCE(?, resolution_note),
+             resolved_in_version = COALESCE(?, resolved_in_version),
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        status,
+        status,
+        now,
+        resolutionNote ?? null,
+        resolvedInVersion ?? null,
+        now,
+        id
+      );
+  }
+
+  deleteFeedbackReport(id: string): void {
+    this.db.prepare(`DELETE FROM feedback_reports WHERE id = ?`).run(id);
+  }
+
+  cancelAllQueueJobs(): number {
+    const res = this.db
+      .prepare(
+        `UPDATE analysis_queue SET status = 'cancelled', updated_at = ?
+         WHERE status IN ('pending', 'running', 'paused')`
+      )
+      .run(Date.now());
+    return Number(res.changes ?? 0);
   }
 
   /**

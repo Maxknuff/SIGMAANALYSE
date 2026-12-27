@@ -5,11 +5,16 @@ import type {
   AppSettings,
   BackgroundQueueStatus,
   CompactAnalysis,
+  DiagnosticBundle,
   EngineDiagnostics,
   EngineIntensity,
   EnginePvLine,
   EngineScore,
+  FeedbackCategory,
+  FeedbackReport,
+  FeedbackStatus,
   GameSearchHit,
+  ImportDiagnosticsSummary,
   ImportProgress,
   OpeningDetailSummary,
   PlayerColor,
@@ -86,12 +91,23 @@ export interface SigmaDesktopApi {
   connectProfile: (username: string, backfillLimit?: number) => Promise<StoredProfileRecord>;
   refreshProfile: () => Promise<StoredProfileRecord | null>;
   importGames: (opts: {
-    mode: 'backfill' | 'latest' | 'range' | 'all' | 'update';
+    mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
     limit?: number;
     fromMonth?: string;
     toMonth?: string;
-  }) => Promise<{ imported: number; skipped: number; found: number; cancelled: boolean }>;
+  }) => Promise<{
+    imported: number;
+    skipped: number;
+    found: number;
+    errors: number;
+    failedArchives: number;
+    complete: boolean;
+    cancelled: boolean;
+  }>;
   cancelImport: () => Promise<void>;
+  getImportDiagnostics: () => Promise<ImportDiagnosticsSummary>;
+  retryImportError: (errorId: string) => Promise<{ ok: boolean; message: string }>;
+  clearImportErrors: () => Promise<void>;
   importManualPgn: (rawPgn: string) => Promise<{
     inserted: number;
     skipped: number;
@@ -134,6 +150,8 @@ export interface SigmaDesktopApi {
   pauseQueue: () => Promise<void>;
   resumeQueue: () => Promise<void>;
   cancelCurrentAnalysis: () => Promise<void>;
+  cancelAllAnalyses: () => Promise<void>;
+  cancelAllBackgroundTasks: () => Promise<void>;
   enqueuePendingBackfill: (limit?: number) => Promise<number>;
   enqueueAllUnanalyzed: () => Promise<number>;
   enqueueDeepPass: (limit?: number) => Promise<number>;
@@ -152,6 +170,21 @@ export interface SigmaDesktopApi {
   rebuildTrainerCards: () => Promise<{ stats: TrainerStatsSummary; diagnostics: TrainingDiagnostics }>;
   getTrainingDiagnostics: () => Promise<TrainingDiagnostics>;
   saveTrainerCard: (card: TrainerCard) => Promise<void>;
+
+  // Feedback & Diagnostics (privacy-first local reports, ZIP/JSON/MD export)
+  getFeedbackReports: () => Promise<FeedbackReport[]>;
+  createFeedbackReport: (input: {
+    category: FeedbackCategory;
+    description: string;
+    redactUsername?: boolean;
+  }) => Promise<{ report: FeedbackReport; bundle: DiagnosticBundle }>;
+  previewDiagnosticBundle: (redactUsername?: boolean, category?: FeedbackCategory, description?: string) => Promise<DiagnosticBundle>;
+  updateFeedbackStatus: (id: string, status: FeedbackStatus, resolutionNote?: string, resolvedInVersion?: string) => Promise<void>;
+  deleteFeedbackReport: (id: string) => Promise<void>;
+  exportDiagnosticZip: (bundle: DiagnosticBundle) => Promise<BackupResult>;
+  exportDiagnosticJson: (bundle: DiagnosticBundle) => Promise<BackupResult>;
+  exportDiagnosticMarkdown: (bundle: DiagnosticBundle) => Promise<BackupResult>;
+  importFeedbackResultJson: () => Promise<{ ok: boolean; count?: number; cancelled?: boolean; error?: string }>;
 
   // Backup / Export
   backupDatabase: () => Promise<BackupResult>;

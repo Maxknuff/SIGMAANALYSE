@@ -17,18 +17,24 @@ import type {
   AnalysisProfile,
   AppSettings,
   BackgroundQueueStatus,
+  DiagnosticBundle,
   EngineIntensity,
+  FeedbackCategory,
+  FeedbackReport,
+  FeedbackStatus,
   PlayerColor,
   TrainerCard,
   TrainingDiagnostics,
 } from '@/types/chess';
-import { normalizeManualPgnGame, splitMultiPgn } from '@/lib/chess/pgnParser';
+import { normalizeChessComGame, normalizeManualPgnGame, splitMultiPgn } from '@/lib/chess/pgnParser';
 import { uciMoveToSan } from '@/lib/engine/uciParser';
 import { buildTrainerDataFromGames } from '@/lib/openings/trainerBuilder';
 import { LocalDatabase, resolveCentralDbPath } from './database';
 import { StockfishManager } from './stockfishManager';
 import { BackgroundQueueManager } from './backgroundWorker';
 import { importChessComArchiveGames, syncProfile } from './chesscomClient';
+import { AppLogger } from './logger';
+import { buildZipBuffer } from './zipBuilder';
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 
@@ -36,10 +42,156 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let db: LocalDatabase;
+let logger: AppLogger;
 let stockfishManager: StockfishManager;
 let queueManager: BackgroundQueueManager;
 let activeImportAbort: AbortController | null = null;
 let trainerRebuildInFlight = false;
+
+function formatDiagnosticMarkdown(bundle: DiagnosticBundle): string {
+  const lines = [
+    `# SIGMA-ANALYSE Diagnosebericht`,
+    ``,
+    `- **Berichts-ID:** \`${bundle.reportId}\``,
+    `- **Erstellt:** ${bundle.generatedAt}`,
+    `- **Version:** \`v${bundle.appVersion}\` (Commit \`${bundle.gitCommit}\`)`,
+    `- **Kategorie:** ${bundle.category ?? 'Diagnose'}`,
+    `- **Benutzer:** ${bundle.usernameLabel}${bundle.redacted ? ' (geschwärzt)' : ''}`,
+    ``,
+    bundle.userDescription ? `## Problembeschreibung\n${bundle.userDescription}\n` : '',
+    `## System & Speicher`,
+    `- OS: ${bundle.os.platform} ${bundle.os.release} (${bundle.os.arch}) · ${bundle.os.cpuCores} Kerne`,
+    `- RAM frei/gesamt: ${Math.round(bundle.os.freeRamMb / 1024)} / ${Math.round(bundle.os.totalRamMb / 1024)} GB`,
+    `- Prozessspeicher: RSS ${bundle.processMemoryMb.rss} MB · Heap ${bundle.processMemoryMb.heapUsed} MB`,
+    `- SQLite Schema: v${bundle.database.schemaVersion} · ${(bundle.database.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB`,
+    `- Partien: ${bundle.database.totalGames} (${bundle.database.standardGames} Standard, ${bundle.database.variantGames} Varianten) · ${bundle.database.detailedAnalyses} Detailanalysen · ${bundle.database.trainerCards} Trainingskarten`,
+    ``,
+    `## Importstatus`,
+    `- Status: **${bundle.importSummary.status}**`,
+    `- Archive: ${bundle.importSummary.archivesCompleted}/${bundle.importSummary.archivesTotal} fertig · ${bundle.importSummary.archivesPartial} teilweise · ${bundle.importSummary.archivesFailed} fehlgeschlagen`,
+    `- Fehlerhafte Einzelpartien: ${bundle.importSummary.errorCount}`,
+    ...bundle.importSummary.failedArchives.map((a) => `  - Archiv ${a.label}: HTTP ${a.httpStatus ?? 'Netzwerk'} — ${a.error ?? ''}`),
+    ``,
+    `## Engine & Warteschlange`,
+    `- Stockfish: ${bundle.engine.version ?? 'Nicht installiert'} (${bundle.engine.resourceProfile}, Limit ≤ ${bundle.engine.configuredCpuLimitPercent}%)`,
+    `- Angewendet: ${bundle.engine.appliedThreads} Thread(s), ${bundle.engine.appliedHashMb} MB Hash, MultiPV ${bundle.engine.appliedMultiPv}, Priorität ${bundle.engine.appliedPriority}`,
+    `- Gemessen: Engine ${bundle.engine.measuredEngineCpuPercent.toFixed(1)}% Gesamt-PC · System ${bundle.engine.measuredSystemCpuPercent ?? '—'}%`,
+    `- Warteschlange: ${bundle.queue.running ? 'Läuft' : bundle.queue.paused ? 'Pausiert' : 'Leerlauf'} · ${bundle.queue.pendingCount} offen · AutoRestartBlocked=${bundle.queue.autoRestartBlocked}`,
+    ``,
+    bundle.lastError ? `## Letzter Fehler\n\`\`\`\n${bundle.lastError.ts} ${bundle.lastError.message}\n${bundle.lastError.stack ?? ''}\n\`\`\`\n` : '',
+    `## Letzte Logs (${bundle.recentLogs.length})`,
+    '```',
+    ...bundle.recentLogs.slice(-60).map((l) => `${l.ts} [${l.level.toUpperCase()}] [${l.scope}] ${l.message}`),
+    '```',
+    ``,
+    `> ${bundle.privacyNote}`,
+  ];
+  return lines.filter((x) => x !== undefined).join('\n');
+}
+
+function buildDiagnosticBundle(
+  redactUsername = true,
+  category?: FeedbackCategory,
+  description?: string,
+  reportId?: string
+): DiagnosticBundle {
+  const settings = db.getSettings();
+  const buildInfo = queueManager.getAppBuildInfo();
+  const eng = queueManager.getEngineDiagnostics();
+  const qSt = queueManager.getStatus();
+  const imp = db.getImportDiagnostics(settings.username);
+  const mem = process.memoryUsage();
+  const rawUser = settings.username || '';
+  const redactText = (txt: string): string => {
+    if (!redactUsername || !rawUser) return txt;
+    return txt.replace(new RegExp(rawUser, 'gi'), 'PLAYER_REDACTED');
+  };
+
+  return {
+    reportId: reportId ?? `diag-${Date.now()}`,
+    generatedAt: new Date().toISOString(),
+    category,
+    userDescription: description ? redactText(description) : undefined,
+    redacted: redactUsername,
+    usernameLabel: redactUsername ? 'PLAYER_REDACTED' : rawUser || 'unbekannt',
+    appVersion: buildInfo.appVersion,
+    buildDate: buildInfo.buildDate,
+    gitCommit: buildInfo.gitCommit,
+    os: {
+      platform: process.platform,
+      release: os.release(),
+      arch: process.arch,
+      cpuCores: Math.max(1, os.cpus().length || 4),
+      totalRamMb: Math.round(os.totalmem() / (1024 * 1024)),
+      freeRamMb: Math.round(os.freemem() / (1024 * 1024)),
+    },
+    processMemoryMb: {
+      rss: Math.round(mem.rss / (1024 * 1024)),
+      heapUsed: Math.round(mem.heapUsed / (1024 * 1024)),
+    },
+    database: {
+      schemaVersion: eng.dbSchemaVersion,
+      dbSizeBytes: eng.dbSizeBytes,
+      totalGames: eng.storage.totalGames,
+      standardGames: eng.storage.standardGames,
+      variantGames: eng.storage.variantGames,
+      detailedAnalyses: eng.storage.detailedGames,
+      trainerCards: eng.storage.trainerCardsCount,
+    },
+    importSummary: {
+      status: imp.statusHeadline,
+      archivesTotal: imp.archivesTotal,
+      archivesCompleted: imp.archivesCompleted,
+      archivesPartial: imp.archivesPartial,
+      archivesFailed: imp.archivesFailed,
+      failedArchives: imp.archives
+        .filter((a) => a.status === 'failed')
+        .map((a) => ({ label: a.label, httpStatus: a.httpStatus, error: a.lastError })),
+      lastCheckpoint: imp.checkpoint
+        ? { ...imp.checkpoint, username: redactUsername ? 'PLAYER_REDACTED' : imp.checkpoint.username }
+        : null,
+      errorCount: imp.errors.length,
+      lastFullSyncAt: imp.lastFullSyncAt,
+      lastIncrementalSyncAt: imp.lastIncrementalSyncAt,
+    },
+    engine: {
+      installed: eng.installed,
+      version: eng.lastStartedVersion ?? eng.installedVersion,
+      resourceProfile: eng.configuredProfile,
+      configuredCpuLimitPercent: eng.configuredCpuLimitPercent,
+      appliedThreads: eng.appliedThreads,
+      appliedHashMb: eng.appliedHashMb,
+      appliedMultiPv: eng.appliedMultiPv,
+      appliedPriority: eng.appliedPriority,
+      measuredEngineCpuPercent: eng.measuredEngineCpuPercent,
+      measuredSystemCpuPercent: eng.measuredSystemCpuPercent,
+    },
+    queue: {
+      running: qSt.running,
+      paused: qSt.paused,
+      autoRestartBlocked: Boolean(qSt.autoRestartBlocked),
+      pendingCount: qSt.pendingCount,
+      detailedDoneCount: qSt.detailedDoneCount,
+      errorCount: qSt.errorCount,
+      recentErrors: qSt.recentErrors,
+    },
+    lastError: logger.getLastError()
+      ? {
+          message: redactText(logger.getLastError()!.message),
+          stack: logger.getLastError()!.stack ? redactText(logger.getLastError()!.stack!) : undefined,
+          ts: logger.getLastError()!.ts,
+        }
+      : null,
+    recentLogs: logger.getRecent(100).map((l) => ({
+      ts: l.ts,
+      level: l.level,
+      scope: l.scope,
+      message: redactText(l.message),
+      detail: l.detail ? redactText(l.detail) : undefined,
+    })),
+    privacyNote: 'Enthält keine Passwörter, Tokens oder privaten PGN-Partiedaten.',
+  };
+}
 
 function resolveIconPath(): string {
   const candidates = [
@@ -149,6 +301,10 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_evt, details) => {
+    logger?.error('renderer', `Render-Prozess beendet (${details.reason})`, `exitCode=${details.exitCode}`);
   });
 
   mainWindow.setMenuBarVisibility(false);
@@ -461,7 +617,12 @@ function registerIpcHandlers(): void {
     'chesscom:import',
     async (
       _e,
-      opts: { mode: 'backfill' | 'latest' | 'range' | 'all' | 'update'; limit?: number; fromMonth?: string; toMonth?: string }
+      opts: {
+        mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
+        limit?: number;
+        fromMonth?: string;
+        toMonth?: string;
+      }
     ) => {
       const settings = db.getSettings();
       if (!settings.username) {
@@ -475,23 +636,29 @@ function registerIpcHandlers(): void {
           db,
           username: settings.username,
           mode: opts.mode,
-          limit: opts.limit ?? settings.backfillLimit,
+          limit: opts.mode === 'backfill' ? opts.limit ?? settings.backfillLimit : undefined,
           fromMonth: opts.fromMonth,
           toMonth: opts.toMonth,
           signal: ctrl.signal,
+          logger,
           onProgress: (p) => broadcast('event:importProgress', p),
         });
         db.setKv('last_chesscom_sync_at', Date.now());
-        if (res.insertedIds.length > 0) {
-          queueManager.enqueuePendingBackfill(
-            opts.mode === 'update' ? Math.max(5, res.insertedIds.length) : settings.backfillLimit
-          );
+        if ((opts.mode === 'all' || opts.mode === 'resume') && res.complete && !res.cancelled) {
+          db.setKv('last_full_archive_sync_at', Date.now());
+          db.setKv('new_games_since_full_sync', 0);
+        }
+        if (res.insertedIds.length > 0 && !queueManager.getStatus().autoRestartBlocked) {
+          queueManager.enqueuePendingBackfill();
         }
         broadcast('event:dataChanged', 'games');
         return {
           imported: res.imported,
           skipped: res.skipped,
           found: res.found,
+          errors: res.errors,
+          failedArchives: res.failedArchives,
+          complete: res.complete,
           cancelled: res.cancelled,
         };
       } finally {
@@ -502,6 +669,32 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('chesscom:cancelImport', () => {
     activeImportAbort?.abort();
+    logger.info('import', 'Import durch Benutzer abgebrochen.');
+  });
+
+  ipcMain.handle('chesscom:importDiagnostics', () =>
+    db.getImportDiagnostics(db.getSettings().username)
+  );
+
+  ipcMain.handle('chesscom:retryImportError', (_e, errorId: string) => {
+    const errRow = db.getImportErrorById(errorId);
+    if (!errRow) return { ok: false, message: 'Fehlereintrag nicht gefunden.' };
+    if (!errRow.rawPayload) return { ok: false, message: 'Keine Rohdaten gespeichert — bitte Archiv neu laden.' };
+    try {
+      const raw = JSON.parse(errRow.rawPayload);
+      const game = normalizeChessComGame(raw, db.getSettings().username || 'local');
+      if (!game) return { ok: false, message: 'Partie bleibt ungültig (PGN oder Spielerdaten fehlerhaft).' };
+      db.upsertGames([game]);
+      db.deleteImportError(errorId);
+      broadcast('event:dataChanged', 'games');
+      return { ok: true, message: 'Partie erfolgreich nachträglich importiert.' };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'Wiederholung fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('chesscom:clearImportErrors', () => {
+    db.clearImportErrors();
   });
 
   ipcMain.handle('pgn:importManual', (_e, rawPgn: string) => {
@@ -624,6 +817,23 @@ function registerIpcHandlers(): void {
   ipcMain.handle('queue:pause', () => queueManager.pause());
   ipcMain.handle('queue:resume', () => queueManager.resume());
   ipcMain.handle('queue:cancelCurrent', () => queueManager.cancelCurrent());
+  ipcMain.handle('queue:cancelAll', () => queueManager.cancelAllAnalyses());
+  ipcMain.handle('queue:cancelAllBackground', () => {
+    activeImportAbort?.abort();
+    queueManager.cancelAllBackgroundTasks();
+    broadcast('event:importProgress', {
+      running: false,
+      phase: 'cancelled',
+      archivesTotal: 0,
+      archivesDone: 0,
+      currentArchive: '',
+      gamesFound: 0,
+      gamesImported: 0,
+      gamesSkipped: 0,
+      gamesRemaining: 0,
+      message: 'Alle Hintergrundaufgaben wurden beendet.',
+    });
+  });
   ipcMain.handle('queue:enqueueBackfill', (_e, limit?: number) =>
     queueManager.enqueuePendingBackfill(limit)
   );
@@ -678,6 +888,146 @@ function registerIpcHandlers(): void {
   ipcMain.handle('trainer:diagnostics', () => getFastTrainingDiagnostics());
   ipcMain.handle('trainer:saveCard', (_e, card: TrainerCard) => {
     db.saveTrainerCard(card);
+  });
+
+  // Feedback & Diagnostics (local, privacy-safe, ZIP / JSON / Markdown export)
+  ipcMain.handle('feedback:list', () => db.getFeedbackReports(100));
+
+  ipcMain.handle(
+    'feedback:create',
+    (
+      _e,
+      input: { category: FeedbackCategory; description: string; redactUsername?: boolean }
+    ) => {
+      const buildInfo = queueManager.getAppBuildInfo();
+      const now = Date.now();
+      const id = `fb-${now}-${Math.random().toString(36).slice(2, 6)}`;
+      const report: FeedbackReport = {
+        id,
+        category: input.category,
+        description: input.description.trim().slice(0, 4000),
+        appVersion: buildInfo.appVersion,
+        buildCommit: buildInfo.gitCommit,
+        status: 'open',
+        exportedAt: null,
+        resolutionNote: null,
+        resolvedInVersion: null,
+        redacted: input.redactUsername !== false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.saveFeedbackReport(report);
+      const bundle = buildDiagnosticBundle(report.redacted, report.category, report.description, report.id);
+      logger.info('feedback', `Feedback erstellt (${report.category}, ID=${report.id})`);
+      return { report, bundle };
+    }
+  );
+
+  ipcMain.handle(
+    'feedback:preview',
+    (_e, redactUsername = true, category?: FeedbackCategory, description?: string) =>
+      buildDiagnosticBundle(redactUsername, category, description)
+  );
+
+  ipcMain.handle(
+    'feedback:updateStatus',
+    (_e, id: string, status: FeedbackStatus, resolutionNote?: string, resolvedInVersion?: string) => {
+      db.updateFeedbackStatus(id, status, resolutionNote, resolvedInVersion);
+    }
+  );
+
+  ipcMain.handle('feedback:delete', (_e, id: string) => {
+    db.deleteFeedbackReport(id);
+  });
+
+  ipcMain.handle('feedback:exportZip', async (_e, bundle: DiagnosticBundle) => {
+    const res = await dialog.showSaveDialog({
+      title: 'Diagnosepaket als ZIP speichern',
+      defaultPath: `sigma-analyse-diagnose-${bundle.reportId}.zip`,
+      filters: [{ name: 'ZIP-Archiv', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      const md = formatDiagnosticMarkdown(bundle);
+      const zipBuf = buildZipBuffer([
+        { name: 'diagnosis.json', content: JSON.stringify(bundle, null, 2) },
+        { name: 'report.md', content: md },
+        {
+          name: 'recent-logs.txt',
+          content: bundle.recentLogs
+            .map((l) => `${l.ts} [${l.level.toUpperCase()}] [${l.scope}] ${l.message}${l.detail ? ` | ${l.detail}` : ''}`)
+            .join('\n'),
+        },
+      ]);
+      fs.writeFileSync(res.filePath, zipBuf);
+      if (bundle.reportId.startsWith('fb-')) {
+        db.updateFeedbackStatus(bundle.reportId, 'exported');
+      }
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'ZIP-Export fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('feedback:exportJson', async (_e, bundle: DiagnosticBundle) => {
+    const res = await dialog.showSaveDialog({
+      title: 'Diagnosebericht als JSON speichern',
+      defaultPath: `sigma-analyse-diagnose-${bundle.reportId}.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      fs.writeFileSync(res.filePath, JSON.stringify(bundle, null, 2), 'utf8');
+      if (bundle.reportId.startsWith('fb-')) {
+        db.updateFeedbackStatus(bundle.reportId, 'exported');
+      }
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'JSON-Export fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('feedback:exportMarkdown', async (_e, bundle: DiagnosticBundle) => {
+    const res = await dialog.showSaveDialog({
+      title: 'Diagnosebericht als Markdown speichern',
+      defaultPath: `sigma-analyse-diagnose-${bundle.reportId}.md`,
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      fs.writeFileSync(res.filePath, formatDiagnosticMarkdown(bundle), 'utf8');
+      if (bundle.reportId.startsWith('fb-')) {
+        db.updateFeedbackStatus(bundle.reportId, 'exported');
+      }
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Markdown-Export fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('feedback:importResultJson', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Strukturierten Feedback-Ergebnisbericht importieren',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false, cancelled: true };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8')) as
+        | { id?: string; status?: FeedbackStatus; resolutionNote?: string; resolvedInVersion?: string }
+        | Array<{ id?: string; status?: FeedbackStatus; resolutionNote?: string; resolvedInVersion?: string }>;
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      let updated = 0;
+      for (const it of items) {
+        if (it?.id && (it.status === 'open' || it.status === 'exported' || it.status === 'resolved')) {
+          db.updateFeedbackStatus(it.id, it.status, it.resolutionNote, it.resolvedInVersion);
+          updated++;
+        }
+      }
+      return { ok: true, count: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Import fehlgeschlagen.' };
+    }
   });
 
   // Backups & Export
@@ -822,8 +1172,18 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     const userData = app.getPath('userData');
+    logger = new AppLogger(userData);
+    process.on('uncaughtException', (err) => {
+      logger.error('main', 'Uncaught Exception', err);
+    });
+    process.on('unhandledRejection', (reason) => {
+      logger.error('main', 'Unhandled Promise Rejection', reason);
+    });
+
     const resolved = resolveCentralDbPath(userData);
     db = new LocalDatabase(resolved.dbPath, resolved.migratedFrom);
+    logger.info('startup', `SIGMA-ANALYSE gestartet (DB=${resolved.dbPath})`);
+
     stockfishManager = new StockfishManager(path.join(userData, 'stockfish'), (status) => {
       broadcast('event:stockfishStatus', status);
     });
@@ -834,6 +1194,7 @@ if (!gotLock) {
       },
       onImportProgress: (p) => broadcast('event:importProgress', p),
       onDataChanged: (reason) => broadcast('event:dataChanged', reason),
+      logger,
       onNotification: (n, showNative) => {
         broadcast('event:notificationsChanged');
         if (showNative && Notification.isSupported()) {

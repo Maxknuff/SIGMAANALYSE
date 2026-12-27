@@ -358,7 +358,9 @@ export interface StoredProfileRecord {
 
 export interface AppSettings {
   username: string;
-  backfillLimit: number; // Legacy field kept for compatibility; 0 = unlimited (all available games)
+  /** `'all'` = all available Chess.com games (default), `'limited'` = explicit cap in `backfillLimit`. */
+  importMode?: 'all' | 'limited';
+  backfillLimit: number; // 0 = unlimited when importMode === 'all'; explicit positive int when 'limited'
   autoMode: 'watch_new' | 'backfill_then_watch';
   autoCheckNewGames: boolean;
   autoCheckIntervalMinutes: number;
@@ -430,6 +432,165 @@ export interface ShareOptions {
   includeCritical: boolean;
   includeGraph: boolean;
   includeSummary: boolean;
+}
+
+export type ImportArchiveStatus = 'pending' | 'partial' | 'completed' | 'failed';
+
+export interface ImportArchiveRecord {
+  key: string;
+  username: string;
+  year: number;
+  month: number;
+  label: string;
+  status: ImportArchiveStatus;
+  httpStatus: number | null;
+  gamesInArchive: number;
+  processedCount: number;
+  importedCount: number;
+  skippedCount: number;
+  errorCount: number;
+  lastError: string | null;
+  lastBlockIndex: number;
+  totalBlocks: number;
+  etag: string | null;
+  lastModified: string | null;
+  lastFetchedAt: number;
+  updatedAt: number;
+}
+
+export interface ImportErrorRecord {
+  id: string;
+  gameId: string;
+  archiveKey: string;
+  dateIso: string | null;
+  reason: string;
+  rawPayload?: string;
+  retries: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ImportCheckpointState {
+  username: string;
+  mode: 'all' | 'limited' | 'update' | 'resume' | 'range';
+  limit: number;
+  status: 'idle' | 'running' | 'paused' | 'cancelled' | 'complete' | 'incomplete' | 'error';
+  activeArchive: string | null;
+  blockIndex: number;
+  totalBlocks: number;
+  processedInArchive: number;
+  lastGameId: string | null;
+  archivesTotal: number;
+  archivesCompleted: number;
+  archivesFailed: number;
+  totalImported: number;
+  totalSkipped: number;
+  totalErrors: number;
+  message: string;
+  updatedAt: number;
+}
+
+export interface ImportDiagnosticsSummary {
+  checkpoint: ImportCheckpointState | null;
+  archives: ImportArchiveRecord[];
+  archivesTotal: number;
+  archivesCompleted: number;
+  archivesPartial: number;
+  archivesFailed: number;
+  archivesPending: number;
+  errors: ImportErrorRecord[];
+  totalStoredGames: number;
+  lastFullSyncAt: number | null;
+  lastIncrementalSyncAt: number | null;
+  hasIncompleteImport: boolean;
+  statusHeadline: string;
+}
+
+export type FeedbackCategory =
+  | 'import'
+  | 'crash'
+  | 'performance'
+  | 'stockfish'
+  | 'training'
+  | 'statistics'
+  | 'ui'
+  | 'suggestion'
+  | 'other';
+
+export type FeedbackStatus = 'open' | 'exported' | 'resolved';
+
+export interface FeedbackReport {
+  id: string;
+  category: FeedbackCategory;
+  description: string;
+  appVersion: string;
+  buildCommit: string;
+  status: FeedbackStatus;
+  exportedAt: number | null;
+  resolutionNote: string | null;
+  resolvedInVersion: string | null;
+  redacted: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DiagnosticBundle {
+  reportId: string;
+  generatedAt: string;
+  category?: FeedbackCategory;
+  userDescription?: string;
+  redacted: boolean;
+  usernameLabel: string;
+  appVersion: string;
+  buildDate: string;
+  gitCommit: string;
+  os: { platform: string; release: string; arch: string; cpuCores: number; totalRamMb: number; freeRamMb: number };
+  processMemoryMb: { rss: number; heapUsed: number };
+  database: {
+    schemaVersion: number;
+    dbSizeBytes: number;
+    totalGames: number;
+    standardGames: number;
+    variantGames: number;
+    detailedAnalyses: number;
+    trainerCards: number;
+  };
+  importSummary: {
+    status: string;
+    archivesTotal: number;
+    archivesCompleted: number;
+    archivesPartial: number;
+    archivesFailed: number;
+    failedArchives: Array<{ label: string; httpStatus: number | null; error: string | null }>;
+    lastCheckpoint: ImportCheckpointState | null;
+    errorCount: number;
+    lastFullSyncAt: number | null;
+    lastIncrementalSyncAt: number | null;
+  };
+  engine: {
+    installed: boolean;
+    version: string | null;
+    resourceProfile: ResourceProfile;
+    configuredCpuLimitPercent: number;
+    appliedThreads: number;
+    appliedHashMb: number;
+    appliedMultiPv: number;
+    appliedPriority: string;
+    measuredEngineCpuPercent: number;
+    measuredSystemCpuPercent: number | null;
+  };
+  queue: {
+    running: boolean;
+    paused: boolean;
+    autoRestartBlocked: boolean;
+    pendingCount: number;
+    detailedDoneCount: number;
+    errorCount: number;
+    recentErrors: Array<{ gameId: string; message: string; at: number }>;
+  };
+  lastError: { message: string; stack?: string; ts: string } | null;
+  recentLogs: Array<{ ts: string; level: string; scope: string; message: string; detail?: string }>;
+  privacyNote: string;
 }
 
 export interface TrainerExpectedMove {
@@ -553,6 +714,7 @@ export interface StockfishStatus {
 export interface BackgroundQueueStatus {
   running: boolean;
   paused: boolean;
+  autoRestartBlocked?: boolean;
   mode: 'watch_new' | 'backfill_then_watch' | 'idle';
   activePhase: 0 | 1 | 2 | 3 | 4;
   activeProfile: AnalysisProfile | null;
@@ -600,9 +762,10 @@ export interface BackgroundQueueStatus {
 
 export interface ImportProgress {
   running: boolean;
-  phase: 'idle' | 'archives' | 'fetching' | 'parsing' | 'saving' | 'done' | 'cancelled' | 'error';
+  phase: 'idle' | 'archives' | 'fetching' | 'parsing' | 'saving' | 'done' | 'incomplete' | 'cancelled' | 'error';
   archivesTotal: number;
   archivesDone: number;
+  archivesFailed?: number;
   currentArchive: string;
   currentBlock?: number;
   totalBlocks?: number;
@@ -610,6 +773,7 @@ export interface ImportProgress {
   gamesFound: number;
   gamesImported: number;
   gamesSkipped: number;
+  gamesErrors?: number;
   gamesRemaining: number;
   message: string;
   error?: string;
