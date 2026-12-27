@@ -2,22 +2,18 @@
 /node_modules
 /.pnp
 .pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
 
 # testing
 /coverage
 
-# next.js
+# build outputs
 /.next/
 /out/
-
-# production
-/build
-/dist
+/build/icon.ico
+/dist/
+/dist-renderer/
+/dist-electron/
+/release/
 
 # misc
 .DS_Store
@@ -36,6 +32,11 @@ yarn-error.log*
 
 # vercel
 .vercel
+
+# local sqlite / runtime
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 
 # typescript
 *.tsbuildinfo

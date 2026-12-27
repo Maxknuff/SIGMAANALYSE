@@ -1,7 +1,8 @@
-import { Chess } from 'chess.js';
+import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js';
 import type {
   AnalyzedMove,
   CriticalMoment,
+  EnginePvLine,
   EngineScore,
   GamePhase,
   MoveClassification,
@@ -14,13 +15,21 @@ import type {
 const MATE_CP_BASE = 10000;
 const CP_LOSS_CAP = 1200;
 
+const PIECE_VALUES: Record<PieceSymbol, number> = {
+  p: 100,
+  n: 300,
+  b: 320,
+  r: 500,
+  q: 900,
+  k: 0,
+};
+
 /**
- * Normalize a Stockfish UCI score (which is always from the side-to-move's perspective)
- * into White's perspective so every stored and displayed score uses one consistent sign convention.
+ * Normalize a Stockfish UCI score (always from side-to-move's perspective)
+ * into White's perspective so every stored/displayed score uses one consistent sign.
  */
 export function normalizeScoreToWhite(score: EngineScore, sideToMove: 'w' | 'b'): EngineScore {
   const sign = sideToMove === 'w' ? 1 : -1;
-  // Normalize -0 to 0
   const raw = score.value * sign;
   return {
     type: score.type,
@@ -37,13 +46,11 @@ export function scoreToEffectiveCp(score: EngineScore): number {
   const dist = Math.min(99, Math.abs(score.value));
   if (score.value > 0) return MATE_CP_BASE - dist * 10;
   if (score.value < 0) return -(MATE_CP_BASE - dist * 10);
-  // Mate value 0 means checkmated position; caller handles explicit checkmate separately if needed.
   return 0;
 }
 
 /**
- * Logistic win-probability curve [0..100] from White's perspective.
- * Uses the widely documented public Lichess sigmoid constant (0.00368208).
+ * Logistic win-probability curve [0..100] from White's perspective (public Lichess sigmoid constant).
  */
 export function winPercentWhite(score: EngineScore): number {
   if (score.type === 'mate') {
@@ -56,29 +63,148 @@ export function winPercentWhite(score: EngineScore): number {
   return Math.max(0, Math.min(100, raw));
 }
 
-/**
- * Win probability [0..100] from the specified player's perspective.
- */
 export function winPercentForColor(scoreWhite: EngineScore, color: PlayerColor): number {
   const wp = winPercentWhite(scoreWhite);
   return color === 'white' ? wp : 100 - wp;
 }
 
 /**
- * Evaluate a played move strictly from the moving player's perspective.
+ * Detect whether a played move involves a genuine non-pawn material sacrifice.
+ *
+ * Transparent SIGMA-ANALYSE rule (independent, NOT Chess.com's formula):
+ * 1. The move places a non-pawn piece (N, B, R, Q) onto a square where the opponent can
+ *    capture it with lower-value material (or for free if undefended by the mover), OR
+ *    leaves a valuable friendly non-pawn piece newly en prise after a forcing move.
+ * 2. It is NOT a simple winning/equal capture (capturedValue < movedValue for destination sacrifices).
+ * 3. It is NOT just escaping a worse attack on a trivial hanging square with zero tactical compensation.
+ */
+export function detectMaterialSacrifice(
+  fenBefore: string,
+  uci: string
+): { isSacrifice: boolean; reason?: string; sacrificedValue: number } {
+  if (!uci || uci.length < 4) return { isSacrifice: false, sacrificedValue: 0 };
+
+  try {
+    const before = new Chess(fenBefore);
+    const moverSide: Color = before.turn();
+    const oppSide: Color = moverSide === 'w' ? 'b' : 'w';
+    const from = uci.slice(0, 2) as Square;
+    const to = uci.slice(2, 4) as Square;
+    const promotion = uci.length >= 5 ? (uci[4].toLowerCase() as PieceSymbol) : undefined;
+
+    const movingPiece = before.get(from);
+    if (!movingPiece || movingPiece.type === 'k') {
+      return { isSacrifice: false, sacrificedValue: 0 };
+    }
+
+    const applied = before.move({ from, to, promotion });
+    if (!applied) return { isSacrifice: false, sacrificedValue: 0 };
+
+    const after = before; // `before` is now positioned right after the move
+    const movedValue = PIECE_VALUES[applied.promotion ?? movingPiece.type];
+    const capturedValue = applied.captured ? PIECE_VALUES[applied.captured] : 0;
+
+    // Case A: Direct piece sacrifice onto destination square (N, B, R, Q)
+    if (movedValue >= 300 && capturedValue < movedValue) {
+      const oppCapturesOnTo = after
+        .moves({ verbose: true })
+        .filter((m) => m.to === to && m.captured);
+
+      if (oppCapturesOnTo.length > 0) {
+        const cheapestAttacker = Math.min(...oppCapturesOnTo.map((m) => PIECE_VALUES[m.piece]));
+        const netLossOnExchange = movedValue - capturedValue;
+
+        // Check if mover defends the destination square after move
+        const isDefended = after.isAttacked(to, moverSide);
+
+        // Pawn/lower-piece takes higher piece, OR undefended piece sacrifice (e.g. Greek Gift Bxh7+ / Qxg7 / Nxd5)
+        if (cheapestAttacker < movedValue && netLossOnExchange >= 180) {
+          const pieceName = germanPieceName(applied.promotion ?? movingPiece.type);
+          return {
+            isSacrifice: true,
+            reason: `${pieceName}-Opfer auf ${to} (angreifbar durch geringeren Materialwert bei starker Engine-Bewertung)`,
+            sacrificedValue: movedValue - cheapestAttacker,
+          };
+        }
+
+        if (!isDefended && netLossOnExchange >= 280) {
+          const pieceName = germanPieceName(applied.promotion ?? movingPiece.type);
+          return {
+            isSacrifice: true,
+            reason: `${pieceName}-Opfer auf ${to} (ungedeckt angeboten, taktisch durch Stockfish gerechtfertigt)`,
+            sacrificedValue: netLossOnExchange,
+          };
+        }
+      }
+    }
+
+    // Case B: Quiet/intermediate sacrifice leaving another valuable piece (>= 300) newly hanging
+    const oppMoves = after.moves({ verbose: true });
+    for (const m of oppMoves) {
+      if (!m.captured || m.to === to) continue;
+      const victimVal = PIECE_VALUES[m.captured];
+      if (victimVal < 300) continue;
+      const attackerVal = PIECE_VALUES[m.piece];
+      const victimDefended = after.isAttacked(m.to, moverSide);
+      // Was this victim already hanging BEFORE the move? If so, not a newly offered sacrifice.
+      const beforeCheck = new Chess(fenBefore);
+      const oppCouldTakeBefore = beforeCheck.isAttacked(m.to, oppSide);
+      if (!oppCouldTakeBefore && (!victimDefended || attackerVal < victimVal - 100)) {
+        const netOffer = victimDefended ? victimVal - attackerVal : victimVal;
+        if (netOffer >= 250) {
+          return {
+            isSacrifice: true,
+            reason: `Opfert ${germanPieceName(m.captured)} auf ${m.to} zugunsten eines taktisch stärkeren Gegenschlags`,
+            sacrificedValue: netOffer,
+          };
+        }
+      }
+    }
+
+    return { isSacrifice: false, sacrificedValue: 0 };
+  } catch {
+    return { isSacrifice: false, sacrificedValue: 0 };
+  }
+}
+
+function germanPieceName(symbol: PieceSymbol): string {
+  switch (symbol) {
+    case 'q':
+      return 'Damen';
+    case 'r':
+      return 'Turm';
+    case 'b':
+      return 'Läufer';
+    case 'n':
+      return 'Springer';
+    case 'p':
+      return 'Bauern';
+    default:
+      return 'Figuren';
+  }
+}
+
+/**
+ * Evaluate a played move strictly from the moving player's perspective using
+ * 8 mutually exclusive classifications (including Brilliant & Okay).
  */
 export function evaluateMoveLoss(
   evalBeforeWhite: EngineScore,
   evalAfterWhite: EngineScore,
   moverColor: PlayerColor,
   playedUci: string,
-  bestMoveUci: string | null
+  bestMoveUci: string | null,
+  context?: {
+    fenBefore?: string;
+    pvLines?: EnginePvLine[];
+  }
 ): {
   cpLoss: number;
   winProbBefore: number;
   winProbAfter: number;
   winProbLoss: number;
   classification: MoveClassification;
+  brilliantReason?: string;
   allowedMate: boolean;
   missedMate: boolean;
 } {
@@ -100,12 +226,40 @@ export function evaluateMoveLoss(
 
   const isPlayedBest = bestMoveUci !== null && playedUci.toLowerCase() === bestMoveUci.toLowerCase();
 
-  // Check for forced-mate blunders/misses
   const allowedMate = !beforeMateAgainstMover && afterMateAgainstMover;
   const missedMate = beforeMateForMover && !afterMateForMover && !isPlayedBest;
 
+  // Transparent Brilliant rule (SIGMA-ANALYSE own engine rule — NOT Chess.com's formula)
+  let brilliantReason: string | undefined;
+  if (context?.fenBefore && !allowedMate && !missedMate) {
+    const isNearBest = isPlayedBest || (winProbLoss <= 1.8 && cpLoss <= 25);
+    const notTriviallyCrushing = cpBeforePlayer < 650;
+    const staysObjectivelyStrong =
+      cpAfterPlayer >= 50 ||
+      (cpBeforePlayer <= -150 && cpAfterPlayer >= -25) ||
+      afterMateForMover;
+
+    // If MultiPV >= 2 exists, check that move isn't tied with 3 mundane equally-winning moves
+    let meaningfulEdge = true;
+    if (context.pvLines && context.pvLines.length >= 2) {
+      const topWp = winPercentForColor(context.pvLines[0].score, moverColor);
+      const secondWp = winPercentForColor(context.pvLines[1].score, moverColor);
+      const gap = Math.max(0, topWp - secondWp);
+      meaningfulEdge = gap >= 3.5 || afterMateForMover;
+    }
+
+    if (isNearBest && notTriviallyCrushing && staysObjectivelyStrong && meaningfulEdge) {
+      const sac = detectMaterialSacrifice(context.fenBefore, playedUci);
+      if (sac.isSacrifice) {
+        brilliantReason = sac.reason;
+      }
+    }
+  }
+
   let classification: MoveClassification;
-  if (isPlayedBest) {
+  if (brilliantReason) {
+    classification = 'brilliant';
+  } else if (isPlayedBest) {
     classification = 'best';
   } else if (allowedMate) {
     classification = 'blunder';
@@ -115,11 +269,13 @@ export function evaluateMoveLoss(
     classification = 'best';
   } else if (winProbLoss <= 2.5) {
     classification = 'excellent';
-  } else if (winProbLoss <= 6.0) {
+  } else if (winProbLoss <= 5.5) {
     classification = 'good';
-  } else if (winProbLoss <= 12.0) {
+  } else if (winProbLoss <= 9.5) {
+    classification = 'ok';
+  } else if (winProbLoss <= 15.0) {
     classification = 'inaccuracy';
-  } else if (winProbLoss <= 22.0) {
+  } else if (winProbLoss <= 25.0) {
     classification = 'mistake';
   } else {
     classification = 'blunder';
@@ -131,14 +287,15 @@ export function evaluateMoveLoss(
     winProbAfter,
     winProbLoss,
     classification,
+    brilliantReason,
     allowedMate,
     missedMate,
   };
 }
 
 /**
- * Own accuracy estimate [0..100] from a sequence of move win-probability losses.
- * Explicitly labeled in the UI as an independent estimate (NOT Chess.com's proprietary formula).
+ * Own accuracy estimate [0..100] from move win-probability losses.
+ * Explicitly labeled as an independent estimate (NOT Chess.com's proprietary formula).
  */
 export function estimateMoveAccuracy(winProbLoss: number): number {
   if (winProbLoss <= 0) return 100;
@@ -151,9 +308,11 @@ export function summarizeMoves(moves: AnalyzedMove[]): PlayerAnalysisSummary {
     movesCount: moves.length,
     acpl: 0,
     accuracyEstimate: 100,
+    brilliant: 0,
     best: 0,
     excellent: 0,
     good: 0,
+    ok: 0,
     inaccuracy: 0,
     mistake: 0,
     blunder: 0,
@@ -178,9 +337,6 @@ export function summarizeMoves(moves: AnalyzedMove[]): PlayerAnalysisSummary {
   return counts;
 }
 
-/**
- * Format an EngineScore (White perspective) for human display.
- */
 export function formatScore(score: EngineScore): string {
   if (score.type === 'mate') {
     if (score.value === 0) return '#';
@@ -191,9 +347,6 @@ export function formatScore(score: EngineScore): string {
   return `${sign}${pawns.toFixed(2)}`;
 }
 
-/**
- * Clamp a White-perspective score to a vertical eval-bar fill percentage [2..98].
- */
 export function evalBarPercentWhite(score: EngineScore): number {
   if (score.type === 'mate') {
     return score.value >= 0 ? 100 : 0;
@@ -202,9 +355,6 @@ export function evalBarPercentWhite(score: EngineScore): number {
   return Math.max(2, Math.min(98, pct));
 }
 
-/**
- * Clamp a White-perspective score in pawns [-10..10] for readable evaluation charts.
- */
 export function scoreToChartValue(score: EngineScore): number {
   if (score.type === 'mate') {
     return score.value >= 0 ? 10 : -10;
@@ -212,9 +362,6 @@ export function scoreToChartValue(score: EngineScore): number {
   return Math.max(-10, Math.min(10, Number((score.value / 100).toFixed(2))));
 }
 
-/**
- * Determine game phase from ply index and non-pawn material on the board.
- */
 export function detectGamePhase(fen: string, ply: number): GamePhase {
   if (ply <= 18) return 'opening';
   try {
@@ -242,7 +389,6 @@ export function detectGamePhase(fen: string, ply: number): GamePhase {
     }
     if (nonPawnMaterial <= 22) return 'endgame';
   } catch {
-    // Fallback purely on ply if FEN cannot be parsed
     if (ply >= 56) return 'endgame';
   }
   return 'middlegame';
@@ -252,6 +398,7 @@ export function computePhaseStats(moves: AnalyzedMove[]): PhaseStats {
   const empty = (): PhaseBucket => ({
     moves: 0,
     acpl: 0,
+    brilliant: 0,
     inaccuracies: 0,
     mistakes: 0,
     blunders: 0,
@@ -273,6 +420,7 @@ export function computePhaseStats(moves: AnalyzedMove[]): PhaseStats {
     const bucket = stats[m.phase];
     bucket.moves++;
     totals[m.phase] += Math.min(600, m.cpLoss);
+    if (m.classification === 'brilliant') bucket.brilliant++;
     if (m.classification === 'inaccuracy') bucket.inaccuracies++;
     if (m.classification === 'mistake') bucket.mistakes++;
     if (m.classification === 'blunder') bucket.blunders++;
@@ -291,16 +439,14 @@ export function computePhaseStats(moves: AnalyzedMove[]): PhaseStats {
  * Extract strictly fact-based critical moments from analyzed moves.
  * Never fabricates positional reasons beyond what the numeric engine evaluation proves.
  */
-export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): CriticalMoment[] {
+export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 12): CriticalMoment[] {
   const candidates: Array<CriticalMoment & { priority: number }> = [];
 
   for (let i = 0; i < moves.length; i++) {
     const m = moves[i];
     const sign = m.color === 'white' ? 1 : -1;
-    const beforeCpWhite = scoreToEffectiveCp(m.evalBefore);
-    const afterCpWhite = scoreToEffectiveCp(m.evalAfter);
-    const beforePlayerCp = beforeCpWhite * sign;
-    const afterPlayerCp = afterCpWhite * sign;
+    const beforePlayerCp = scoreToEffectiveCp(m.evalBefore) * sign;
+    const afterPlayerCp = scoreToEffectiveCp(m.evalAfter) * sign;
 
     const bestText = m.bestMoveSan ? ` Empfohlen war ${m.bestMoveSan}.` : '';
     const evalSwingText = `${formatScore(m.evalBefore)} → ${formatScore(m.evalAfter)}`;
@@ -309,6 +455,26 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
     const afterMateAgainst = m.evalAfter.type === 'mate' && m.evalAfter.value * sign < 0;
     const beforeMateFor = m.evalBefore.type === 'mate' && m.evalBefore.value * sign > 0;
     const afterMateFor = m.evalAfter.type === 'mate' && m.evalAfter.value * sign > 0;
+
+    if (m.classification === 'brilliant') {
+      candidates.push({
+        ply: m.ply,
+        moveNumber: m.moveNumber,
+        color: m.color,
+        isUserMove: m.isUserMove,
+        kind: 'brilliant',
+        title: m.isUserMove ? 'Brilliant gefunden' : 'Brilliant des Gegners',
+        summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san}: ${m.brilliantReason ?? 'Taktisches Opfer mit stabiler Engine-Bewertung'} (${evalSwingText}).`,
+        san: m.san,
+        bestMoveSan: m.bestMoveSan,
+        evalBefore: m.evalBefore,
+        evalAfter: m.evalAfter,
+        winProbLoss: m.winProbLoss,
+        cpLoss: m.cpLoss,
+        priority: 120 + (m.isUserMove ? 20 : 0),
+      });
+      continue;
+    }
 
     if (!beforeMateAgainst && afterMateAgainst) {
       candidates.push({
@@ -325,7 +491,7 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
         evalAfter: m.evalAfter,
         winProbLoss: m.winProbLoss,
         cpLoss: m.cpLoss,
-        priority: 100 + (m.isUserMove ? 15 : 0),
+        priority: 105 + (m.isUserMove ? 15 : 0),
       });
       continue;
     }
@@ -345,7 +511,7 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
         evalAfter: m.evalAfter,
         winProbLoss: m.winProbLoss,
         cpLoss: m.cpLoss,
-        priority: 95 + (m.isUserMove ? 15 : 0),
+        priority: 98 + (m.isUserMove ? 15 : 0),
       });
       continue;
     }
@@ -356,8 +522,15 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
         moveNumber: m.moveNumber,
         color: m.color,
         isUserMove: m.isUserMove,
-        kind: 'thrown_advantage',
-        title: m.isUserMove ? 'Entscheidenden Vorteil verspielt' : 'Gegner gibt Vorteil ab',
+        kind: m.phase === 'endgame' ? 'endgame_turning_point' : 'thrown_advantage',
+        title:
+          m.phase === 'endgame'
+            ? m.isUserMove
+              ? 'Endspiel-Wendepunkt verspielt'
+              : 'Gegner vergibt Endspielvorteil'
+            : m.isUserMove
+            ? 'Entscheidenden Vorteil verspielt'
+            : 'Gegner gibt Vorteil ab',
         summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san} kostet ${Math.round(m.winProbLoss)} % Gewinnwahrscheinlichkeit (${evalSwingText}).${bestText}`,
         san: m.san,
         bestMoveSan: m.bestMoveSan,
@@ -365,19 +538,26 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
         evalAfter: m.evalAfter,
         winProbLoss: m.winProbLoss,
         cpLoss: m.cpLoss,
-        priority: 80 + m.winProbLoss * 0.4 + (m.isUserMove ? 10 : 0),
+        priority: 82 + m.winProbLoss * 0.4 + (m.isUserMove ? 10 : 0),
       });
       continue;
     }
 
     if (m.classification === 'blunder') {
+      const isDefenseMissed = beforePlayerCp >= -120 && beforePlayerCp <= 60 && afterPlayerCp <= -250;
       candidates.push({
         ply: m.ply,
         moveNumber: m.moveNumber,
         color: m.color,
         isUserMove: m.isUserMove,
-        kind: 'blunder',
-        title: m.isUserMove ? 'Schwerer Fehler' : 'Schwerer Fehler des Gegners',
+        kind: isDefenseMissed ? 'defense_missed' : 'blunder',
+        title: isDefenseMissed
+          ? m.isUserMove
+            ? 'Wichtigen Verteidigungszug verpasst'
+            : 'Gegner verteidigt ungenau'
+          : m.isUserMove
+          ? 'Blunder'
+          : 'Blunder des Gegners',
         summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san} verliert rund ${Math.round(m.winProbLoss)} % Gewinnchance (${evalSwingText}).${bestText}`,
         san: m.san,
         bestMoveSan: m.bestMoveSan,
@@ -385,12 +565,12 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
         evalAfter: m.evalAfter,
         winProbLoss: m.winProbLoss,
         cpLoss: m.cpLoss,
-        priority: 65 + m.winProbLoss * 0.5 + (m.isUserMove ? 10 : 0),
+        priority: 68 + m.winProbLoss * 0.5 + (m.isUserMove ? 10 : 0),
       });
       continue;
     }
 
-    if (m.classification === 'mistake' && m.winProbLoss >= 14) {
+    if (m.classification === 'mistake' && m.winProbLoss >= 15) {
       const prevMove = i > 0 ? moves[i - 1] : null;
       const isMissedOpportunity = prevMove !== null && prevMove.classification === 'blunder';
       candidates.push({
@@ -401,27 +581,29 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
         kind: isMissedOpportunity ? 'missed_win' : 'tactical_mistake',
         title: isMissedOpportunity
           ? m.isUserMove
-            ? 'Gute Gelegenheit übersehen'
+            ? 'Gewinnmöglichkeit übersehen'
             : 'Gegner nutzt Fehler nicht'
           : m.isUserMove
-          ? 'Spürbarer Fehler'
+          ? 'Fehler'
           : 'Fehler des Gegners',
-        summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san} führt zu einem Verlust von ${Math.round(m.winProbLoss)} % Gewinnchance (${evalSwingText}).${bestText}`,
+        summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san} kostet ${Math.round(m.winProbLoss)} % Gewinnchance (${evalSwingText}).${bestText}`,
         san: m.san,
         bestMoveSan: m.bestMoveSan,
         evalBefore: m.evalBefore,
         evalAfter: m.evalAfter,
         winProbLoss: m.winProbLoss,
         cpLoss: m.cpLoss,
-        priority: 45 + m.winProbLoss * 0.5 + (m.isUserMove ? 8 : 0),
+        priority: 48 + m.winProbLoss * 0.5 + (m.isUserMove ? 8 : 0),
       });
       continue;
     }
 
-    // Highlight strong user moves found in sharp/complex positions after an opponent error
     if (m.isUserMove && m.classification === 'best' && m.pvLines.length >= 2) {
       const second = m.pvLines[1];
-      const gap = Math.abs(winPercentForColor(m.pvLines[0].score, m.color) - winPercentForColor(second.score, m.color));
+      const gap = Math.abs(
+        winPercentForColor(m.pvLines[0].score, m.color) -
+          winPercentForColor(second.score, m.color)
+      );
       if (gap >= 12) {
         candidates.push({
           ply: m.ply,
@@ -429,15 +611,15 @@ export function extractCriticalMoments(moves: AnalyzedMove[], maxItems = 10): Cr
           color: m.color,
           isUserMove: m.isUserMove,
           kind: 'strong_move',
-          title: 'Starker einziger Zug',
-          summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san} war der beste Engine-Zug (ca. ${Math.round(gap)} % besser als die zweitbeste Alternative ${second.pvSan[0] ?? ''}).`,
+          title: 'Starker taktischer Zug',
+          summary: `${m.moveNumber}.${m.color === 'black' ? '.. ' : ' '}${m.san} war der beste Engine-Zug (ca. ${Math.round(gap)} % besser als ${second.pvSan[0] ?? 'die Alternative'}).`,
           san: m.san,
           bestMoveSan: m.bestMoveSan,
           evalBefore: m.evalBefore,
           evalAfter: m.evalAfter,
           winProbLoss: m.winProbLoss,
           cpLoss: m.cpLoss,
-          priority: 50 + gap * 0.4,
+          priority: 52 + gap * 0.4,
         });
       }
     }

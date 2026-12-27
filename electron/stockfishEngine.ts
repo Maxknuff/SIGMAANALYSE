@@ -1,0 +1,474 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { Chess } from 'chess.js';
+import type {
+  AnalyzedMove,
+  EngineIntensity,
+  EnginePvLine,
+  EngineScore,
+  StoredAnalysis,
+  StoredGame,
+} from '@/types/chess';
+import {
+  computePhaseStats,
+  detectGamePhase,
+  evaluateMoveLoss,
+  extractCriticalMoments,
+  summarizeMoves,
+} from '@/lib/chess/evalMath';
+import { parsePgnMoves } from '@/lib/chess/pgnParser';
+import {
+  parseBestMoveLine,
+  parseUciInfoLine,
+  toEnginePvLine,
+  uciMoveToSan,
+  type ParsedUciInfo,
+} from '@/lib/engine/uciParser';
+
+export interface NativeEvalOptions {
+  depth: number;
+  moveTimeMs?: number;
+  multiPv?: number;
+  signal?: AbortSignal;
+  onUpdate?: (depth: number, nps: number, pvLines: EnginePvLine[]) => void;
+}
+
+export interface NativeEvalResult {
+  fen: string;
+  depth: number;
+  nps: number;
+  score: EngineScore;
+  bestMoveUci: string | null;
+  pvLines: EnginePvLine[];
+}
+
+export class NativeStockfishEngine {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private buffer = '';
+  private listeners = new Set<(line: string) => void>();
+  private threads = 2;
+  private hashMb = 256;
+  private multiPv = 3;
+  private ready = false;
+  public engineName = 'Stockfish 19';
+  private activeSearchId = 0;
+
+  constructor(private readonly binaryPath: string) {}
+
+  async start(opts: { threads: number; hashMb: number; multiPv: number }): Promise<void> {
+    this.threads = Math.max(1, Math.min(64, Math.round(opts.threads || 1)));
+    this.hashMb = Math.max(16, Math.min(16384, Math.round(opts.hashMb || 256)));
+    this.multiPv = Math.max(1, Math.min(5, Math.round(opts.multiPv || 3)));
+
+    if (this.proc && this.ready) {
+      await this.configure(this.threads, this.hashMb, this.multiPv);
+      return;
+    }
+
+    this.stopAndKill();
+
+    await new Promise<void>((resolve, reject) => {
+      const proc = spawn(this.binaryPath, [], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      this.proc = proc;
+      this.buffer = '';
+      this.ready = false;
+
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.stopAndKill();
+          reject(new Error('Stockfish hat nicht rechtzeitig auf uciok/readyok geantwortet.'));
+        }
+      }, 20000);
+
+      proc.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this.stopAndKill();
+          reject(new Error(`Engine-Prozessfehler: ${err.message}`));
+        }
+      });
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        this.buffer += chunk.toString('utf8');
+        const lines = this.buffer.split(/\r?\n/);
+        this.buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!settled) {
+            if (line.startsWith('id name ')) {
+              this.engineName = line.slice('id name '.length).trim();
+            } else if (line.trim() === 'uciok') {
+              proc.stdin.write(`setoption name Threads value ${this.threads}\n`);
+              proc.stdin.write(`setoption name Hash value ${this.hashMb}\n`);
+              proc.stdin.write(`setoption name MultiPV value ${this.multiPv}\n`);
+              proc.stdin.write('isready\n');
+            } else if (line.trim() === 'readyok') {
+              settled = true;
+              clearTimeout(timer);
+              this.ready = true;
+              resolve();
+            }
+          }
+          for (const listener of this.listeners) {
+            listener(line);
+          }
+        }
+      });
+
+      proc.on('exit', () => {
+        this.ready = false;
+        this.proc = null;
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error('Stockfish wurde während des Starts beendet.'));
+        }
+      });
+
+      proc.stdin.write('uci\n');
+    });
+  }
+
+  async configure(threads: number, hashMb: number, multiPv: number): Promise<void> {
+    this.threads = Math.max(1, Math.min(64, Math.round(threads || 1)));
+    this.hashMb = Math.max(16, Math.min(16384, Math.round(hashMb || 256)));
+    this.multiPv = Math.max(1, Math.min(5, Math.round(multiPv || 3)));
+    if (!this.proc || !this.ready) return;
+    this.send(`setoption name Threads value ${this.threads}`);
+    this.send(`setoption name Hash value ${this.hashMb}`);
+    this.send(`setoption name MultiPV value ${this.multiPv}`);
+    await this.waitReady();
+  }
+
+  private send(cmd: string): void {
+    if (!this.proc || this.proc.killed || !this.proc.stdin.writable) return;
+    try {
+      this.proc.stdin.write(`${cmd}\n`);
+    } catch {
+      // ignore broken pipe
+    }
+  }
+
+  private waitReady(): Promise<void> {
+    return new Promise((resolve) => {
+      if (!this.proc) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.listeners.delete(handler);
+        resolve();
+      }, 6000);
+      const handler = (line: string) => {
+        if (line.trim() === 'readyok') {
+          clearTimeout(timer);
+          this.listeners.delete(handler);
+          resolve();
+        }
+      };
+      this.listeners.add(handler);
+      this.send('isready');
+    });
+  }
+
+  async newGame(): Promise<void> {
+    if (!this.proc || !this.ready) return;
+    this.send('ucinewgame');
+    await this.waitReady();
+  }
+
+  abortSearch(): void {
+    this.activeSearchId++;
+    this.send('stop');
+  }
+
+  evaluateFen(fen: string, opts: NativeEvalOptions): Promise<NativeEvalResult> {
+    if (!this.proc || !this.ready) {
+      return Promise.reject(new Error('Native Stockfish-Engine ist nicht gestartet.'));
+    }
+
+    const searchId = ++this.activeSearchId;
+    const sideToMove: 'w' | 'b' = fen.split(' ')[1] === 'b' ? 'b' : 'w';
+
+    if (typeof opts.multiPv === 'number' && opts.multiPv !== this.multiPv) {
+      this.multiPv = Math.max(1, Math.min(5, Math.round(opts.multiPv)));
+      this.send(`setoption name MultiPV value ${this.multiPv}`);
+    }
+
+    return new Promise((resolve, reject) => {
+      const latestByPv = new Map<number, ParsedUciInfo>();
+      let maxDepth = 0;
+      let lastNps = 0;
+      let finished = false;
+
+      const cleanup = () => {
+        this.listeners.delete(handler);
+        opts.signal?.removeEventListener('abort', onAbort);
+      };
+
+      const onAbort = () => {
+        if (finished) return;
+        finished = true;
+        this.send('stop');
+        cleanup();
+        reject(new DOMException('Analyse abgebrochen', 'AbortError'));
+      };
+
+      const buildLines = (): EnginePvLine[] =>
+        Array.from(latestByPv.values())
+          .sort((a, b) => a.multipv - b.multipv)
+          .map((info) => toEnginePvLine(info, fen));
+
+      const handler = (line: string) => {
+        if (finished || searchId !== this.activeSearchId) return;
+
+        const info = parseUciInfoLine(line, sideToMove);
+        if (info && !info.isBound) {
+          const prev = latestByPv.get(info.multipv);
+          if (!prev || info.depth >= prev.depth) {
+            latestByPv.set(info.multipv, info);
+          }
+          if (info.depth > maxDepth) maxDepth = info.depth;
+          if (info.nps) lastNps = info.nps;
+          opts.onUpdate?.(maxDepth, lastNps, buildLines());
+          return;
+        }
+
+        const bm = parseBestMoveLine(line);
+        if (bm) {
+          finished = true;
+          cleanup();
+          const pvLines = buildLines();
+          const primary = pvLines[0];
+          const score: EngineScore = primary?.score ?? { type: 'cp', value: 0 };
+          resolve({
+            fen,
+            depth: maxDepth || opts.depth,
+            nps: lastNps,
+            score,
+            bestMoveUci: bm.bestmove ?? primary?.pvUci[0] ?? null,
+            pvLines,
+          });
+        }
+      };
+
+      if (opts.signal?.aborted) {
+        onAbort();
+        return;
+      }
+
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      this.listeners.add(handler);
+
+      this.send(`position fen ${fen}`);
+      if (opts.moveTimeMs && opts.moveTimeMs > 0) {
+        this.send(`go movetime ${Math.max(100, Math.round(opts.moveTimeMs))}`);
+      } else {
+        this.send(`go depth ${Math.max(6, Math.min(26, Math.round(opts.depth)))}`);
+      }
+    });
+  }
+
+  stopAndKill(): void {
+    this.activeSearchId++;
+    this.ready = false;
+    this.listeners.clear();
+    if (this.proc) {
+      try {
+        this.proc.stdin.write('quit\n');
+      } catch {
+        // ignore
+      }
+      const p = this.proc;
+      this.proc = null;
+      setTimeout(() => {
+        try {
+          if (!p.killed) p.kill();
+        } catch {
+          // ignore
+        }
+      }, 250);
+    }
+  }
+}
+
+function terminalPositionEval(fen: string): NativeEvalResult | null {
+  try {
+    const chess = new Chess(fen);
+    if (chess.isCheckmate()) {
+      const score: EngineScore = {
+        type: 'mate',
+        value: chess.turn() === 'b' ? 1 : -1,
+      };
+      return { fen, depth: 0, nps: 0, score, bestMoveUci: null, pvLines: [] };
+    }
+    if (
+      chess.isDraw() ||
+      chess.isStalemate() ||
+      chess.isInsufficientMaterial() ||
+      chess.isThreefoldRepetition()
+    ) {
+      return { fen, depth: 0, nps: 0, score: { type: 'cp', value: 0 }, bestMoveUci: null, pvLines: [] };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export interface AnalyzeGameNativeOptions {
+  engine: NativeStockfishEngine;
+  game: StoredGame;
+  intensity: EngineIntensity;
+  depth: number;
+  moveTimeMs: number;
+  multiPv: number;
+  signal?: AbortSignal;
+  isPaused?: () => boolean;
+  onProgress?: (p: { currentPly: number; totalPlies: number; currentDepth: number; nps: number }) => void;
+}
+
+export async function analyzeGameNative(
+  opts: AnalyzeGameNativeOptions
+): Promise<StoredAnalysis> {
+  const { engine, game, intensity, depth, moveTimeMs, multiPv, signal, isPaused, onProgress } = opts;
+  if (!game.isStandardVariant) {
+    throw new Error(`Variante „${game.rules}“ wird für Standard-Stockfish-Analysen nicht unterstützt.`);
+  }
+
+  const parsed = parsePgnMoves(game.pgn);
+  if (parsed.error || parsed.moves.length === 0) {
+    throw new Error(parsed.error ?? 'Partie enthält keine gültigen Züge.');
+  }
+
+  await engine.newGame();
+
+  const totalPlies = parsed.moves.length;
+  const uniqueFens: string[] = [parsed.startFen, ...parsed.moves.map((m) => m.fenAfter)];
+  const positionEvals: NativeEvalResult[] = [];
+
+  for (let i = 0; i < uniqueFens.length; i++) {
+    while (isPaused && isPaused()) {
+      if (signal?.aborted) {
+        throw new DOMException('Analyse abgebrochen', 'AbortError');
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (signal?.aborted) {
+      throw new DOMException('Analyse abgebrochen', 'AbortError');
+    }
+
+    const fen = uniqueFens[i];
+    const term = terminalPositionEval(fen);
+    if (term) {
+      positionEvals.push(term);
+    } else {
+      const evalRes = await engine.evaluateFen(fen, {
+        depth,
+        moveTimeMs,
+        multiPv,
+        signal,
+        onUpdate: (liveDepth, nps) => {
+          onProgress?.({ currentPly: i, totalPlies, currentDepth: liveDepth, nps });
+        },
+      });
+      positionEvals.push(evalRes);
+    }
+    onProgress?.({
+      currentPly: Math.min(i, totalPlies),
+      totalPlies,
+      currentDepth: depth,
+      nps: positionEvals[positionEvals.length - 1]?.nps ?? 0,
+    });
+  }
+
+  const analyzedMoves: AnalyzedMove[] = [];
+  for (let i = 0; i < parsed.moves.length; i++) {
+    const m = parsed.moves[i];
+    const before = positionEvals[i];
+    const after = positionEvals[i + 1];
+
+    const effectiveAfterScore: EngineScore = m.isCheckmate
+      ? { type: 'mate', value: m.color === 'white' ? 1 : -1 }
+      : after.score;
+
+    const bestMoveUci = before.bestMoveUci;
+    const bestMoveSan = bestMoveUci ? uciMoveToSan(m.fenBefore, bestMoveUci) : null;
+
+    const metrics = evaluateMoveLoss(
+      before.score,
+      effectiveAfterScore,
+      m.color,
+      m.uci,
+      bestMoveUci,
+      { fenBefore: m.fenBefore, pvLines: before.pvLines }
+    );
+
+    const isUserMove = m.color === game.userColor;
+    const phase = detectGamePhase(m.fenBefore, m.ply);
+
+    analyzedMoves.push({
+      ply: m.ply,
+      moveNumber: m.moveNumber,
+      color: m.color,
+      san: m.san,
+      uci: m.uci,
+      from: m.from,
+      to: m.to,
+      promotion: m.promotion,
+      fenBefore: m.fenBefore,
+      fenAfter: m.fenAfter,
+      evalBefore: before.score,
+      evalAfter: effectiveAfterScore,
+      bestMoveUci,
+      bestMoveSan,
+      cpLoss: metrics.cpLoss,
+      winProbBefore: metrics.winProbBefore,
+      winProbAfter: metrics.winProbAfter,
+      winProbLoss: metrics.winProbLoss,
+      classification: metrics.classification,
+      brilliantReason: metrics.brilliantReason,
+      depth: before.depth || depth,
+      pvLines: before.pvLines,
+      phase,
+      isUserMove,
+      isCritical: false,
+      clockSeconds: m.clockSeconds,
+      comment: m.comment,
+    });
+  }
+
+  const criticalMoments = extractCriticalMoments(analyzedMoves, 12);
+  const criticalPlies = new Set(criticalMoments.map((c) => c.ply));
+  for (const am of analyzedMoves) {
+    am.isCritical = criticalPlies.has(am.ply);
+  }
+
+  const whiteMoves = analyzedMoves.filter((m) => m.color === 'white');
+  const blackMoves = analyzedMoves.filter((m) => m.color === 'black');
+  const userMoves = analyzedMoves.filter((m) => m.isUserMove);
+  const opponentMoves = analyzedMoves.filter((m) => !m.isUserMove);
+
+  return {
+    gameId: game.id,
+    source: 'local_stockfish',
+    engineVersion: engine.engineName,
+    engineName: engine.engineName,
+    intensity,
+    depth,
+    moveTimeMs,
+    multiPv,
+    analyzedAt: Date.now(),
+    moves: analyzedMoves,
+    criticalMoments,
+    whiteSummary: summarizeMoves(whiteMoves),
+    blackSummary: summarizeMoves(blackMoves),
+    userSummary: summarizeMoves(userMoves),
+    opponentSummary: summarizeMoves(opponentMoves),
+    phaseStatsUser: computePhaseStats(userMoves),
+  };
+}

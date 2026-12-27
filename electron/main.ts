@@ -1,0 +1,591 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  powerMonitor,
+  shell,
+  Tray,
+} from 'electron';
+import type { AppSettings, BackgroundQueueStatus, EngineIntensity, TrainerCard } from '@/types/chess';
+import { normalizeManualPgnGame, splitMultiPgn } from '@/lib/chess/pgnParser';
+import { uciMoveToSan } from '@/lib/engine/uciParser';
+import { buildTrainerDataFromGames } from '@/lib/openings/trainerBuilder';
+import { LocalDatabase } from './database';
+import { StockfishManager } from './stockfishManager';
+import { BackgroundQueueManager } from './backgroundWorker';
+import { importChessComArchiveGames, syncProfile } from './chesscomClient';
+
+const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let db: LocalDatabase;
+let stockfishManager: StockfishManager;
+let queueManager: BackgroundQueueManager;
+let activeImportAbort: AbortController | null = null;
+
+function resolveIconPath(): string {
+  const candidates = [
+    path.join(process.resourcesPath ?? '', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(process.cwd(), 'build', 'icon.png'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) ?? '';
+}
+
+function broadcast(channel: string, payload?: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function updateTrayMenu(status?: BackgroundQueueStatus): void {
+  if (!tray) return;
+  const st = status ?? queueManager?.getStatus();
+  const statusLabel = st
+    ? st.currentGameId
+      ? `Analysiert: vs. ${st.currentOpponent ?? '…'} (${st.currentPly}/${st.totalPlies})`
+      : st.paused
+      ? `Pausiert · ${st.pendingCount} offen`
+      : st.pendingCount > 0
+      ? `Warteschlange: ${st.pendingCount} offen`
+      : `Bereit · ${st.analyzedCount} analysiert`
+    : 'Bereit';
+
+  tray.setToolTip(`SIGMA-ANALYSE — ${statusLabel}`);
+  const menu = Menu.buildFromTemplate([
+    { label: 'SIGMA-ANALYSE', enabled: false },
+    { label: statusLabel, enabled: false },
+    { type: 'separator' },
+    {
+      label: 'Anwendung öffnen',
+      click: () => {
+        if (!mainWindow) createWindow();
+        mainWindow?.show();
+        mainWindow?.focus();
+      },
+    },
+    {
+      label: 'Analysewarteschlange öffnen',
+      click: () => {
+        if (!mainWindow) createWindow();
+        mainWindow?.show();
+        mainWindow?.focus();
+        broadcast('event:navigate', '/analyses');
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Analyse pausieren',
+      enabled: Boolean(st && !st.paused),
+      click: () => queueManager?.pause(),
+    },
+    {
+      label: 'Analyse fortsetzen',
+      enabled: Boolean(st && st.paused),
+      click: () => queueManager?.resume(),
+    },
+    { type: 'separator' },
+    {
+      label: 'Vollständig beenden',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray(): void {
+  const iconPath = resolveIconPath();
+  const icon = iconPath ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.on('double-click', () => {
+    if (!mainWindow) createWindow();
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+  updateTrayMenu();
+}
+
+function createWindow(): void {
+  const iconPath = resolveIconPath();
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 880,
+    minWidth: 940,
+    minHeight: 640,
+    show: false,
+    title: 'SIGMA-ANALYSE',
+    icon: iconPath || undefined,
+    backgroundColor: '#f5f5f7',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.on('close', (evt) => {
+    const settings = db.getSettings();
+    if (!isQuitting && settings.minimizeToTray) {
+      evt.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  if (DEV_SERVER_URL) {
+    void mainWindow.loadURL(DEV_SERVER_URL);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '..', 'dist-renderer', 'index.html'));
+  }
+}
+
+function rebuildAndStoreTrainer(): {
+  cards: TrainerCard[];
+  diagnostics: ReturnType<typeof buildTrainerDataFromGames>['diagnostics'];
+} {
+  const settings = db.getSettings();
+  if (!settings.username) {
+    return {
+      cards: [],
+      diagnostics: {
+        importedGames: 0,
+        eligibleGames: 0,
+        analyzedGames: 0,
+        processedGames: 0,
+        openingCards: 0,
+        mistakeCards: 0,
+        endgameCards: 0,
+        totalCards: 0,
+        excludedReasons: [],
+      },
+    };
+  }
+  const games = db.getGames(settings.username);
+  const analyses = db.getAnalyses();
+  const analysisMap = new Map(analyses.map((a) => [a.gameId, a]));
+  const existing = db.getTrainerCards(settings.username);
+
+  const built = buildTrainerDataFromGames(games, analysisMap, existing, {
+    maxOpeningPly: 16,
+    maxCards: 5000,
+  });
+  db.replaceTrainerCards(settings.username, built.cards);
+  return built;
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('system:resources', () => ({
+    cpuCores: Math.max(1, os.cpus().length || 4),
+    totalRamMb: Math.round(os.totalmem() / (1024 * 1024)),
+    freeRamMb: Math.round(os.freemem() / (1024 * 1024)),
+    cpuModel: os.cpus()[0]?.model ?? 'Unbekannte CPU',
+    platform: process.platform,
+    arch: process.arch,
+  }));
+
+  ipcMain.handle('system:paths', () => ({
+    dbPath: db.dbPath,
+    userDataDir: app.getPath('userData'),
+    stockfishDir: stockfishManager.baseDir,
+  }));
+
+  ipcMain.handle('system:openPath', async (_e, targetPath: string) => {
+    if (targetPath && fs.existsSync(targetPath)) {
+      await shell.openPath(targetPath);
+    }
+  });
+
+  ipcMain.handle('system:openExternal', async (_e, url: string) => {
+    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+      await shell.openExternal(url);
+    }
+  });
+
+  // Settings
+  ipcMain.handle('settings:get', () => db.getSettings());
+  ipcMain.handle('settings:update', async (_e, patch: Partial<AppSettings>) => {
+    const prev = db.getSettings();
+    const saved = db.saveSettings({ ...prev, ...patch });
+    if (prev.launchAtStartup !== saved.launchAtStartup) {
+      app.setLoginItemSettings({ openAtLogin: saved.launchAtStartup });
+    }
+    if (
+      prev.engineThreads !== saved.engineThreads ||
+      prev.engineHashMb !== saved.engineHashMb ||
+      prev.multiPv !== saved.multiPv ||
+      prev.resourceProfile !== saved.resourceProfile
+    ) {
+      await queueManager.reconfigureEngine();
+    }
+    if (
+      prev.autoCheckNewGames !== saved.autoCheckNewGames ||
+      prev.autoCheckIntervalMinutes !== saved.autoCheckIntervalMinutes
+    ) {
+      queueManager.startAutoWatchTimer();
+    }
+    return saved;
+  });
+  ipcMain.handle('settings:reset', () => {
+    const s = db.resetSettings();
+    app.setLoginItemSettings({ openAtLogin: false });
+    return s;
+  });
+
+  // Stockfish
+  ipcMain.handle('stockfish:status', () => stockfishManager.getStatus());
+  ipcMain.handle('stockfish:ensure', (_e, force?: boolean) => stockfishManager.ensureInstalled(Boolean(force)));
+  ipcMain.handle('stockfish:evalLive', async (_e, fen: string, opts?: { depth?: number; moveTimeMs?: number; multiPv?: number }) => {
+    const res = await queueManager.evaluateLive(fen, opts);
+    return {
+      ...res,
+      bestMoveSan: res.bestMoveUci ? uciMoveToSan(fen, res.bestMoveUci) : null,
+    };
+  });
+  ipcMain.handle('stockfish:stopLive', () => queueManager.stopLiveEval());
+
+  // Chess.com
+  ipcMain.handle('chesscom:connect', async (_e, username: string, backfillLimit?: number) => {
+    const record = await syncProfile(db, username);
+    const settings = db.getSettings();
+    const limit = backfillLimit ?? settings.backfillLimit ?? 500;
+    db.saveSettings({
+      ...settings,
+      username: record.username.toLowerCase(),
+      backfillLimit: limit,
+    });
+
+    activeImportAbort?.abort();
+    const ctrl = new AbortController();
+    activeImportAbort = ctrl;
+    try {
+      await importChessComArchiveGames({
+        db,
+        username: record.username,
+        mode: 'backfill',
+        limit,
+        signal: ctrl.signal,
+        onProgress: (p) => broadcast('event:importProgress', p),
+      });
+    } finally {
+      if (activeImportAbort === ctrl) activeImportAbort = null;
+    }
+
+    db.setKv('last_chesscom_sync_at', Date.now());
+    queueManager.enqueuePendingBackfill(limit);
+    queueManager.startAutoWatchTimer();
+    rebuildAndStoreTrainer();
+    broadcast('event:dataChanged');
+    return record;
+  });
+
+  ipcMain.handle('chesscom:refreshProfile', async () => {
+    const settings = db.getSettings();
+    if (!settings.username) return null;
+    const rec = await syncProfile(db, settings.username);
+    broadcast('event:dataChanged');
+    return rec;
+  });
+
+  ipcMain.handle(
+    'chesscom:import',
+    async (
+      _e,
+      opts: { mode: 'backfill' | 'latest' | 'range' | 'all' | 'update'; limit?: number; fromMonth?: string; toMonth?: string }
+    ) => {
+      const settings = db.getSettings();
+      if (!settings.username) {
+        throw new Error('Bitte zuerst einen Chess.com-Benutzernamen verbinden.');
+      }
+      activeImportAbort?.abort();
+      const ctrl = new AbortController();
+      activeImportAbort = ctrl;
+      try {
+        const res = await importChessComArchiveGames({
+          db,
+          username: settings.username,
+          mode: opts.mode,
+          limit: opts.limit ?? settings.backfillLimit,
+          fromMonth: opts.fromMonth,
+          toMonth: opts.toMonth,
+          signal: ctrl.signal,
+          onProgress: (p) => broadcast('event:importProgress', p),
+        });
+        db.setKv('last_chesscom_sync_at', Date.now());
+        if (res.insertedIds.length > 0 && settings.autoMode !== 'watch_new') {
+          queueManager.enqueuePendingBackfill(settings.backfillLimit);
+        } else if (res.insertedIds.length > 0 && opts.mode === 'update') {
+          queueManager.enqueuePendingBackfill(res.insertedIds.length);
+        }
+        rebuildAndStoreTrainer();
+        broadcast('event:dataChanged');
+        return {
+          imported: res.imported,
+          skipped: res.skipped,
+          found: res.found,
+          cancelled: res.cancelled,
+        };
+      } finally {
+        if (activeImportAbort === ctrl) activeImportAbort = null;
+      }
+    }
+  );
+
+  ipcMain.handle('chesscom:cancelImport', () => {
+    activeImportAbort?.abort();
+  });
+
+  ipcMain.handle('pgn:importManual', (_e, rawPgn: string) => {
+    const settings = db.getSettings();
+    const owner = settings.username || 'local';
+    const chunks = splitMultiPgn(rawPgn);
+    const valid = [];
+    const errors: string[] = [];
+    let annotated = 0;
+
+    for (const chunk of chunks) {
+      const { game, error } = normalizeManualPgnGame(chunk, owner);
+      if (game) {
+        if (game.hasChessComAnnotations) annotated++;
+        valid.push(game);
+      } else if (error) {
+        errors.push(error);
+      }
+    }
+
+    const { inserted, skipped } = db.upsertGames(valid);
+    rebuildAndStoreTrainer();
+    broadcast('event:dataChanged');
+    return { inserted, skipped, annotated, invalid: errors.length, errors: errors.slice(0, 5) };
+  });
+
+  // DB CRUD
+  ipcMain.handle('db:getProfile', (_e, username?: string) => {
+    const u = username || db.getSettings().username;
+    return u ? db.getProfile(u) : null;
+  });
+  ipcMain.handle('db:getGames', (_e, username?: string) => {
+    const u = username ?? db.getSettings().username;
+    return u ? db.getGames(u) : [];
+  });
+  ipcMain.handle('db:getGameById', (_e, id: string) => db.getGameById(id));
+  ipcMain.handle('db:deleteGame', (_e, id: string) => {
+    db.deleteGame(id);
+    broadcast('event:dataChanged');
+  });
+  ipcMain.handle('db:getAnalyses', () => db.getAnalyses());
+  ipcMain.handle('db:getAnalysisByGameId', (_e, gameId: string) => db.getAnalysisByGameId(gameId));
+  ipcMain.handle('db:clearAll', (_e, onlyCurrentUser = true) => {
+    queueManager.resetQueue();
+    db.clearUserData(onlyCurrentUser ? db.getSettings().username : undefined);
+    if (!onlyCurrentUser) db.resetSettings();
+    broadcast('event:dataChanged');
+  });
+
+  // Queue
+  ipcMain.handle('queue:status', () => queueManager.getStatus());
+  ipcMain.handle('queue:entries', () => db.getQueueEntries(400));
+  ipcMain.handle('queue:start', () => queueManager.start());
+  ipcMain.handle('queue:pause', () => queueManager.pause());
+  ipcMain.handle('queue:resume', () => queueManager.resume());
+  ipcMain.handle('queue:cancelCurrent', () => queueManager.cancelCurrent());
+  ipcMain.handle('queue:enqueueBackfill', (_e, limit?: number) => queueManager.enqueuePendingBackfill(limit));
+  ipcMain.handle('queue:enqueueAll', () => queueManager.enqueueAllUnanalyzed());
+  ipcMain.handle('queue:prioritize', (_e, gameId: string, force?: boolean, intensity?: EngineIntensity) =>
+    queueManager.prioritizeGame(gameId, Boolean(force), intensity)
+  );
+  ipcMain.handle('queue:reset', () => queueManager.resetQueue());
+
+  // Training
+  ipcMain.handle('trainer:getCards', () => {
+    const u = db.getSettings().username;
+    return u ? db.getTrainerCards(u) : [];
+  });
+  ipcMain.handle('trainer:rebuild', () => rebuildAndStoreTrainer());
+  ipcMain.handle('trainer:diagnostics', () => {
+    const u = db.getSettings().username;
+    if (!u) {
+      return {
+        importedGames: 0,
+        eligibleGames: 0,
+        analyzedGames: 0,
+        processedGames: 0,
+        openingCards: 0,
+        mistakeCards: 0,
+        endgameCards: 0,
+        totalCards: 0,
+        excludedReasons: [],
+      };
+    }
+    const games = db.getGames(u);
+    const analyses = db.getAnalyses();
+    const analysisMap = new Map(analyses.map((a) => [a.gameId, a]));
+    const existing = db.getTrainerCards(u);
+    return buildTrainerDataFromGames(games, analysisMap, existing, { maxOpeningPly: 16, maxCards: 5000 }).diagnostics;
+  });
+  ipcMain.handle('trainer:saveCard', (_e, card: TrainerCard) => {
+    db.saveTrainerCard(card);
+  });
+
+  // Backups & Export
+  ipcMain.handle('backup:db', async () => {
+    const res = await dialog.showSaveDialog({
+      title: 'SQLite-Datenbank sichern',
+      defaultPath: `sigma-analyse-backup-${new Date().toISOString().slice(0, 10)}.sqlite`,
+      filters: [{ name: 'SQLite-Datenbank', extensions: ['sqlite', 'db'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      db.createBackupCopy(res.filePath);
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Backup fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('backup:restoreDb', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'SQLite-Backup wiederherstellen',
+      properties: ['openFile'],
+      filters: [{ name: 'SQLite-Datenbank', extensions: ['sqlite', 'db'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false, cancelled: true };
+    try {
+      queueManager.shutdown();
+      db.close();
+      fs.copyFileSync(res.filePaths[0], db.dbPath);
+      app.relaunch();
+      isQuitting = true;
+      app.exit(0);
+      return { ok: true, filePath: res.filePaths[0] };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Wiederherstellung fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('backup:json', async () => {
+    const u = db.getSettings().username;
+    const res = await dialog.showSaveDialog({
+      title: 'Analysedaten als JSON exportieren',
+      defaultPath: `sigma-analyse-export-${u || 'daten'}-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      const payload = {
+        app: 'SIGMA-ANALYSE',
+        exportedAt: new Date().toISOString(),
+        profile: u ? db.getProfile(u) : null,
+        games: u ? db.getGames(u) : [],
+        analyses: db.getAnalyses(),
+        trainerCards: u ? db.getTrainerCards(u) : [],
+      };
+      fs.writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf8');
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'JSON-Export fehlgeschlagen.' };
+    }
+  });
+
+  ipcMain.handle('backup:pgn', async (_e, pgn: string, defaultName: string) => {
+    const res = await dialog.showSaveDialog({
+      title: 'PGN exportieren',
+      defaultPath: defaultName || 'sigma-analyse.pgn',
+      filters: [{ name: 'PGN-Datei', extensions: ['pgn'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    try {
+      fs.writeFileSync(res.filePath, pgn, 'utf8');
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'PGN-Export fehlgeschlagen.' };
+    }
+  });
+}
+
+// Single-instance lock so tray background process is never duplicated
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) createWindow();
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    const userData = app.getPath('userData');
+    db = new LocalDatabase(path.join(userData, 'sigma-analyse.sqlite'));
+    stockfishManager = new StockfishManager(path.join(userData, 'stockfish'), (status) => {
+      broadcast('event:stockfishStatus', status);
+    });
+    queueManager = new BackgroundQueueManager(db, stockfishManager, {
+      onQueueStatus: (status) => {
+        broadcast('event:queueStatus', status);
+        updateTrayMenu(status);
+      },
+      onImportProgress: (p) => broadcast('event:importProgress', p),
+      onDataChanged: () => broadcast('event:dataChanged'),
+    });
+
+    registerIpcHandlers();
+    createTray();
+    createWindow();
+
+    powerMonitor.on('suspend', () => queueManager.onSystemSuspend());
+    powerMonitor.on('resume', () => queueManager.onSystemResume());
+
+    // Resume persisted background queue and periodic Chess.com sync cleanly after launch
+    const settings = db.getSettings();
+    if (settings.username) {
+      queueManager.startAutoWatchTimer();
+      const qCounts = db.getQueueCounts();
+      if (qCounts.pending > 0) {
+        queueManager.start();
+      }
+    }
+    // Check Stockfish in background silently on first launch if missing
+    if (!stockfishManager.getStatus().installed) {
+      void stockfishManager.ensureInstalled(false);
+    }
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    queueManager?.shutdown();
+    db?.close();
+  });
+
+  app.on('window-all-closed', () => {
+    if (isQuitting) {
+      app.quit();
+    }
+  });
+}

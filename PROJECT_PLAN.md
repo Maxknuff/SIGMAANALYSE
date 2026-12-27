@@ -1,126 +1,111 @@
-# PROJECT_PLAN.md — SIGMAANALYSE (SIGMACHESS Analysis & Training Platform)
+# PROJECT_PLAN.md — SIGMA-ANALYSE (Lokale Windows-Desktop-Schachanalyse- & Trainingssoftware)
 
-> Stand: 2026-12-27 | Repository: `https://github.com/Maxknuff/SIGMAANALYSE` | Ziel: Dauerhaft kostenlose, moderne, browserbasierte Schach-Analyse- und Trainingsplattform mit Chess.com-Import und lokaler Stockfish-19-WASM-Engine.
-
----
-
-## 1. Analyse des bestehenden Repositories
-
-- [x] Lokales Arbeitsverzeichnis `f:\Github\SIGMAANALYSE` und GitHub-Remote geprüft (`Maxknuff/SIGMAANALYSE`).
-- [x] Bestehendes Repository geklont/verknüpft (`main`, initialer Stand: nur `README.md` und `LICENSE`).
-- [x] Hinweis zum Repo-Namen geprüft: `Maxknuff/SIGMACHESS` ist ein separates, bereits bestehendes lokales OBS-Broadcast-Projekt und bleibt vollständig unberührt.
-- [x] Entwicklungsumgebung geprüft: Node.js `v24.12.0`, npm `11.6.2` (über `npm.cmd`), GitHub CLI `gh 2.89.0` (authentifiziert als `Maxknuff`), Vercel CLI noch nicht global installiert.
-- [x] Bestehende `README.md` durch vollständige Projektdokumentation (inkl. Lizenzhinweise, Architektur, Deployment, Datenschutz/lokale Datenspeicherung) ersetzt.
+> Stand: 2026-12-27 | Repository: `Maxknuff/SIGMAANALYSE` (nicht `SIGMACHESS`) | Architektur: Electron 40 + React 19 + TypeScript + SQLite (`node:sqlite`) + Natives Stockfish 19 (Windows x64 Universal) + System-Tray-Hintergrundanalyse (letzte 500 Partien).
 
 ---
 
-## 2. Technische Architektur
+## 1. Bestandsaufnahme und Fehleranalyse (Ist-Zustand)
 
-Ziel: 100 % kostenloses Hosting (Vercel Hobby), keine laufenden Server-/DB-/API-Kosten, gesamte Engine-Rechenleistung im Browser des Benutzers.
+- [x] Bestehende Architektur, Abhängigkeiten und Git-Zustand (`main`, sauberer Tree) geprüft.
+- [x] Ursachen für fehlende Trainingspartien analysiert (`minVisits=2`, `slice(0,300)`, `maxPly=14`, fehlender automatischer Rebuild, keine Diagnose).
+- [x] Zugklassifizierungs-Defizite analysiert (`Brilliant` & `Okay` fehlten).
+- [x] Eröffnungsdefizite dokumentiert (kein deutsches Eröffnungslexikon).
+- [x] Systemressourcen und Compiler-Verfügbarkeit ermittelt (8 logische Kerne, 31,9 GB RAM, Node 24.12.0, Rust/MSVC nicht installiert).
 
-- [x] Next.js 16 (App Router) + React 19 + TypeScript (Strict Mode) + Tailwind CSS v4 + ESLint + Vitest eingerichtet.
-- [x] Design-Tokens und Glas-Komponenten (Desktop-Sidebar, mobile Bottom-Nav, Glass-Panels, Toasts, Skeletons) erstellt.
-- [x] Datenmodelle und Typdefinitionen (`src/types/chess.ts`) definiert.
-- [x] IndexedDB-Schema und CRUD-Layer (`src/lib/storage/db.ts`) mit Dexie implementiert.
-- [x] LocalStorage-Einstellungs-Store (`src/lib/storage/settings.ts`) implementiert.
-- [x] Globale Error Boundary (`src/components/ui/ErrorBoundary.tsx`) & verständliche Fehlerzustände eingerichtet.
+## 2. Neue lokale Architektur (Desktop-Entscheidung)
 
----
+*Begründung gegenüber Tauri 2:* Rust (`rustup`) und Visual Studio C++ Build Tools (MSVC) sind auf diesem Windows-System nicht installiert. Electron 40 bringt Node mit `node:sqlite`, `Tray`, `powerMonitor`, optionalem Autostart und nativer Kindprozess-Steuerung für Stockfish 19 ohne externen Compiler mit.
 
-## 3. Chess.com-API-Integration
+- [x] Electron-Main-Prozess (`electron/main.ts`), Preload-Bridge (`electron/preload.ts`) und typsichere IPC-API (`src/types/ipc.ts`) umgesetzt.
+- [x] Vite-Build für die React-Renderer-Oberfläche (`vite.config.ts`, `index.html`, `src/main.tsx`, `HashRouter`) umgesetzt.
+- [x] SQLite-Datenbankmodul (`electron/database.ts`) unter `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` im WAL-Modus mit Schema-Migrationen umgesetzt.
+- [x] Veraltete Next.js-Dateien entfernt — saubere Einzelarchitektur.
+- [x] Sicherheitskonzept (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, CSP).
 
-- [x] Serverseitige API-Route `/api/chesscom/player/[username]` (Profil, Validierung, 400/404/429/5xx).
-- [x] Serverseitige API-Route `/api/chesscom/player/[username]/stats`.
-- [x] Serverseitige API-Route `/api/chesscom/player/[username]/archives`.
-- [x] Serverseitige API-Route `/api/chesscom/player/[username]/games/[year]/[month]` (JSON + `?format=pgn`, ETag/`If-None-Match` → `304 Not Modified`, Cache-Control).
-- [x] Chess.com-Benutzernamen-Validierung (Regex + Normalisierung, keine Passwörter).
-- [x] Rate-Limit-Behandlung (`429 Retry-After`), exponentielles Backoff & Zeitüberschreitungen.
-- [x] Erststart-Einrichtung (`OnboardingCard`): Benutzername prüfen → Profil & Ratings laden → letzte Partien importieren → Dashboard öffnen.
-- [x] Profil jederzeit änderbar oder entfernbar; klarer Hinweis auf lokale Speicherung.
+## 3. Stockfish-Integration (Native Windows-Engine)
 
----
+- [x] Offizielles stabiles Release geprüft: **Stockfish 19 (`sf_19`)** (`stockfish-windows-x86-64-universal.zip`, 81,4 MB, HTTP-302-Download geprüft).
+- [x] Automatischer Engine-Manager (`electron/stockfishManager.ts`): Prüft lokales Vorhandensein, lädt offizielles Release herunter, entpackt via PowerShell `Expand-Archive`, führt UCI-Handshake-Test aus, speichert Version & GPL-Lizenzpfad.
+- [x] Native UCI-Engine-Klasse (`electron/stockfishEngine.ts`): `Threads`, `Hash`, `MultiPV`, `depth`/`movetime`, sauberes `stop`/`quit`, Fehlerbehandlung.
+- [x] Laufzeit-Ressourcenerkennung (`os.cpus().length`, `os.totalmem()`, `os.freemem()`).
+- [x] 4 Ressourcenprofile (**Leise**, **Ausgewogen**, **Schnell**, **Maximal**) + manuelle Werte + 3 Intensitäten (**Schnell**, **Standard**, **Tiefgehend**).
 
-## 4. Integration der Stockfish-Engine
+## 4. Chess.com-Import (Offizielle Published Data API)
 
-- [x] Aktuelle stabile Stockfish-Version geprüft: **Stockfish 19** (`stockfish@19.0.2`, GPL-3.0).
-- [x] Zwei echte Leistungsstufen konfiguriert:
-  - **Schnelle Analyse**: `stockfish-19-lite-single.wasm` (1,76 MB, direkt unter `public/stockfish/` gehostet, sofort startklar).
-  - **Starke Analyse**: `stockfish-19-single.js` (lokal) + `stockfish-19-single.wasm` (94,57 MB, Lazy-Loading über `unpkg.com` mit CORS `Access-Control-Allow-Origin: *`, Download-Fortschritt und Cache-API-Persistenz) — hält den Vercel-Hobby-Bundle klein (< 3 MB)!
-- [x] Kein Multithreading-/COOP/COEP-Zwang (volle Kompatibilität mit Chess.com-Avataren, Safari & Mobilgeräten).
-- [x] Dedizierter Web Worker + `StockfishClient` (`src/lib/engine/stockfishClient.ts`) mit UCI-Protokoll.
-- [x] Robuster UCI-`info`-Parser (`src/lib/engine/uciParser.ts`) für `score cp`, `score mate`, `depth`, `nodes`, `nps`, `multipv`, `pv` und `bestmove`.
-- [x] Download-Fortschrittsanzeige und Cache-API-Zwischenspeicherung für Engine-Dateien.
-- [x] Analyse pausierbar, fortsetzbar und sofort abbrechbar; Worker wird bei Nichtgebrauch terminiert.
-- [x] GPL-3.0-Lizenzhinweis und Quellcode-Verweis (`public/stockfish/STOCKFISH_LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `/settings`).
+- [x] Main-Prozess-Client (`electron/chesscomClient.ts`) mit `User-Agent`, ETag/`If-None-Match` (`304`), `Last-Modified`, `429 Retry-After`-Backoff & serieller Verarbeitung.
+- [x] Standard-Erstimport: **zeitlich neueste 500 unterstützte Partien** (mit realen `hikaru`-Partien verifiziert: `30/30`, `newest-first = true`).
+- [x] Duplikat-Verhinderung per URL/Hash.
+- [x] Unterstützung für Blitz, Bullet, Rapid, Täglich; klare Varianten-Kennzeichnung (z. B. Chess960).
+- [x] PGN-Import mit Unterstützung für `[%eval ...]`, `[%clk ...]`, Kommentare & ehrlicher Datenquellen-Kennzeichnung (`chesscom_game_only` vs. `chesscom_annotated_pgn` vs. `local_stockfish`).
+- [x] Periodischer Hintergrund-Sync inkl. Hinweis zu Chess.com-API-Caching.
 
----
+## 5. Hintergrundanalyse (bis zu 500 Partien) & System-Tray
 
-## 5. Import und Speicherung der eigenen Partien
+- [x] Persistente Analysewarteschlange in SQLite (`analysis_queue`).
+- [x] Modus A (neue Partien bevorzugt) & Modus B → A (rückwirkend neueste 500, dann Watch-Modus).
+- [x] Neueste Partien zuerst (`ORDER BY priority DESC, end_time DESC`).
+- [x] Kontinuierliche Speicherung des laufenden Ply-Fortschritts; automatische Wiederherstellung unterbrochener `'running'`-Einträge nach Neustart (per Unit-/Integrationstest verifiziert!).
+- [x] System-Tray mit Öffnen / Warteschlange / Pausieren / Fortsetzen / Status / Vollständig beenden.
+- [x] Optionaler Windows-Autostart (standardmäßig **aus**).
+- [x] Energiesparmodus-Steuerung (`powerMonitor` `suspend`/`resume`).
 
-- [x] Sequenzieller Import von Monatsarchiven (`src/lib/chesscom/client.ts`).
-- [x] Import-Modi: Letzte Partien, bestimmter Zeitraum, gesamte Spielhistorie, inkrementelles Update (`ETag`/`304`), manueller PGN-Import (Einzel- & Multi-PGN).
-- [x] Eindeutige Partie-ID (Chess.com-URL bzw. deterministischer Hash) verhindert Duplikate.
-- [x] Korrekte Erkennung von Spielerfarbe, Gegnername, Ratings, Ergebnis (aus Benutzersicht), Zeitkontrolle, Datum, Zuganzahl, ECO & Eröffnung.
-- [x] Varianten-Erkennung (z. B. Chess960) inkl. klarer Kennzeichnung.
-- [x] Fortschrittsanzeige (Gefunden, Importiert, Übersprungen, Verbleibend, Abbrechen).
-- [x] Einzelne Partien löschen, alle Daten zurücksetzen, PGN-Export (Einzelpartie & gesammelt), JSON-Backup.
-- [x] Hinweis auf möglichen Verlust lokaler Browserdaten inkl. Export-Funktion.
+## 6. Analyse einzelner Partien
 
----
+- [x] Interaktives Offline-SVG-Schachbrett (Drag & Drop, Klick, Tastatur, Drehen, Umwandlung, Explore-Modus mit nativem Live-Stockfish).
+- [x] Bewertung vor/nach, empfohlener Zug, Verlust, MultiPV, Suchtiefe — korrekte Weiß-/Schwarz-Normalisierung inkl. Mattstellungen.
+- [x] Klickbarer Bewertungsgraph (`EvalChart`) & datenbasierte kritische Momente.
 
-## 6. Analysefunktionen
+## 7. Zugklassifizierung (8 eindeutige Kategorien)
 
-- [x] Bereich **„Meine Partien“** (`/games`) mit Suche, Filtern (Modus, Ergebnis, Farbe, Analyse-Status, Varianten) & Sortierung.
-- [x] **Interaktives Schachbrett (`ChessBoard`)**: Offline-SVG-Figuren, Drag & Drop + Klick-zu-Klick, Umwandlung, Drehen, Koordinaten, letzter Zug / Schach / Bewertungsbalken / Best-Move-SVG-Pfeile, Tastaturnavigation, Explore-Modus mit Live-Stockfish.
-- [x] **Zug-für-Zug-Vollanalyse (`gameAnalyzer.ts`)**: Weiß-Perspektiven-Normierung, kein Vorzeichenfehler bei Schwarz, Matt-Übergänge, Zugklassifizierung (`best`, `excellent`, `good`, `inaccuracy`, `mistake`, `blunder`), eigene Genauigkeitsschätzung (klar gekennzeichnet).
-- [x] **Bewertungsgraph (`EvalChart`)** mit Recharts, klickbar zum direkten Springen, Fehler-/Blunder-Markierungen.
-- [x] **Kritische Momente**: Rein datenbasierte Zusammenfassung ohne erfundene Begründungen.
-- [x] **Analyse-Warteschlange (`/analyses`)**: Batch-Analyse, Fortschritt, Pause/Abbruch, Übersicht gespeicherter Analysen.
-- [x] Persistenz abgeschlossener Analysen in IndexedDB.
+- [x] 8 gegenseitig ausschließende Kategorien: **Brilliant**, **Bester Zug**, **Sehr guter Zug**, **Guter Zug**, **Okay**, **Ungenauigkeit**, **Fehler**, **Blunder**.
+- [x] **Brilliant** ausdrücklich als vollständiger Text ausgeschrieben.
+- [x] Ergebnisfenster am Partieende mit exakter Summenprüfung — Hauptansicht für **eigene Züge**, umschaltbar auf Gegner / Beide.
+- [x] Transparent als eigene SIGMA-ANALYSE-Einstufung gekennzeichnet.
 
----
+## 8. Brilliant-Erkennung
 
-## 7. Statistiken und Rating-Auswertung
+- [x] Transparente Materialopfer- & Taktik-Regel (`detectMaterialSacrifice` in `src/lib/chess/evalMath.ts`).
+- [x] Geprüft mit echtem Opfer (Greek Gift `Bxh7+` → `brilliant`) & normalem bestem Zug (`1. e4` → `best`, kein zufälliges Brilliant).
 
-- [x] **Dashboard (`/`)**: Offizielle Chess.com-Ratings, bestes Rating, letzte & zuletzt analysierte Partien.
-- [x] **Rating-Entwicklung**: Reale Verlaufsdaten aus den importierten Partien (ohne erfundene historische Werte).
-- [x] **Spielerstatistiken**: Gesamtpartien, Siege/Remis/Niederlagen, Siegquote, Weiß vs. Schwarz, Ø Zuganzahl, Zeitkontrollen-Diagramm.
-- [x] **Verbesserungsanalyse**: Ø ACPL, Genauigkeitsschätzung (klar getrennt von Chess.com), Phasenanalyse (Eröffnung/Mittelspiel/Endspiel).
+## 9. Persönliche Statistiken & Dashboard
 
----
+- [x] Offizielle Chess.com-Ratings & realer Rating-Verlauf aus importierten Partien.
+- [x] Gesamtbilanz, Siegquote, Weiß vs. Schwarz, Zeitkontrollen, Ø Zuganzahl.
+- [x] Analyse-Statistiken inkl. **Brilliant**, Beste, Sehr gut, Gut, Okay, Ungenauigkeiten, Fehler, Blunder, ACPL & offene Partien.
 
-## 8. Eröffnungsanalyse und Training
+## 10. Eröffnungsanalyse
 
-- [x] Lokale ECO-Eröffnungsdatenbank (`src/lib/openings/ecoDatabase.ts`) + PGN-Tags/`ECOUrl`.
-- [x] **Eröffnungsstatistiken (`/openings`)**: Häufigste/stärkste/schwierigste Eröffnungen (Weiß/Schwarz/Alle), ehrlicher Stichprobenhinweis (`< 5` Partien), Eröffnungsfehler & Trend.
-- [x] **Opening Trainer (`/training`)**: Repertoire-Baum aus eigenen Partien, interaktives Brett-Training, Stockfish-Tipp, Schwierigkeitsstufen (`Einsteiger`/`Mittel`/`Schwer`), Spaced Repetition & Fehlerpriorisierung in IndexedDB.
+- [x] Erkennung über PGN-Tags, ECO, `ECOUrl` & lokale ECO-Datenbank.
+- [x] Statistiken inkl. Farbe, Ø Rating, Bilanz, ACPL & Stichprobenhinweis (`< 5` Partien).
 
----
+## 11. Eröffnungslexikon & Erklärungen
 
-## 9. Benutzeroberfläche & Design
+- [x] Deutsches Eröffnungslexikon (`src/lib/openings/openingEncyclopedia.ts`) mit 20+ großen Familien.
+- [x] Alle 7 Pflichtabschnitte inkl. interaktivem Brett und **7. Eigene Partien** (häufigste Zugfolgen, Fehler, Beispielpartien).
 
-- [x] Apple-inspiriertes, ruhiges UI mit dezenten Glas-Effekten, weichen Rundungen, Hell-/Dunkel-/System-Modus.
-- [x] Responsive Navigation (Desktop-Sidebar, mobile Bottom-Navigation).
-- [x] Eigenständige Markenidentität (**SIGMAANALYSE**), vollständig auf Deutsch.
+## 12. Trainingssystem (Reparatur & Erweiterung)
 
----
+- [x] Ursachen vollständig behoben (`minVisits=2`, `slice(0,300)`, `maxPly=14`, fehlendes Rebuild).
+- [x] Transparente **Trainings-Diagnose** (Importiert → Geeignet → Analysiert → Verarbeitet → Positionen → Ausgeschlossene Partien mit Begründung).
+- [x] Eigene Fehler-, Taktik-, Verteidigungs-, Endspiel- & Eröffnungsaufgaben mit Stockfish-Tipp & Spaced Repetition.
 
-## 10. Hosting und Deployment
+## 13. Dark Mode & 14. Benutzeroberfläche
 
-- [x] `vercel.json` & Next.js-Header (`Cache-Control: immutable` + `application/wasm`) konfiguriert.
-- [x] Keine geheimen API-Keys oder lokalen `localhost`-URLs im Code.
-- [x] `.gitignore` sauber gepflegt.
-- [x] Code auf `https://github.com/Maxknuff/SIGMAANALYSE` (`main`) pushen.
-- [ ] Vercel Hobby Deployment: **Offener Benutzer-Schritt** (keine Vercel-CLI-/Token-Anmeldung in dieser Umgebung vorhanden — `vercel.json` und `next.config.ts` sind vollständig vorbereitet; einfach Repo in Vercel Hobby importieren und ohne Env-Variablen deployen).
+- [x] Hell-, Dunkel- & Systemstandard-Modus dauerhaft gespeichert (`@custom-variant dark` + OS-Listener).
+- [x] Apple-inspiriertes, ruhiges Desktop-Design mit Glas-Effekten, Blur und klarer Sidebar inkl. Live-Warteschlangen-Status.
 
----
+## 15. Speicherung & 16. Analysemanagement
 
-## 11. Tests und Fehlerbehebung
+- [x] SQLite-Backup/Wiederherstellung, JSON-Export, PGN-Export, Ordner öffnen, Einzelpartie löschen, Reset.
+- [x] Dedizierte Seite **Analysewarteschlange** (`/analyses`) mit Start/Pause/Fortsetzen/Abbrechen/Vorziehen/Neu/Reset.
 
-- [x] Unit-Tests (18/18 bestanden): Chess.com/PGN-Parsing, Varianten, Spieler-/Farb-/Ergebniserkennung, UCI-Parser (`cp` & `mate`), Perspektivenwechsel Weiß/Schwarz, Bewertungsverlust, Zugklassifizierung, Eröffnungsanalyse, Trainer.
-- [x] Live-Check gegen offizielle Chess.com PubAPI (`hikaru` Profil & Stats).
-- [x] Live-Check von **Stockfish 19 Lite WASM** (`depth 10`, `MultiPV 2`, `199 ms`).
-- [x] TypeScript-Prüfung (`tsc --noEmit`: 0 Fehler).
-- [x] ESLint-Prüfung (`npm.cmd run lint`: 0 Fehler, 0 Warnungen).
-- [x] Produktionsbuild (`npm.cmd run build`): alle Routen & API-Endpunkte erfolgreich gebaut.
-- [x] Lokaler Smoke-Test der gebauten Produktionsversion (alle Seiten `200`, Stockfish WASM `200` + `application/wasm` + `immutable`, Chess.com-Proxies inkl. `587` echter Partien aus `2026/11` & Fehlervalidierung `400`).
+## 17. Tests & 18. Windows-Installation
+
+- [x] TypeScript (`tsc --noEmit` + `tsc -p tsconfig.electron.json --noEmit`): 0 Fehler.
+- [x] ESLint (`npm.cmd run lint`): 0 Fehler, 0 Warnungen.
+- [x] Unit- & SQLite-Integrationstests (`npm.cmd test`): 5/5 Dateien, **20/20 Tests bestanden**.
+- [x] Live-Integrationstest mit echten Chess.com-Partien (`hikaru`, 30 neueste → 30/30 verarbeitet, 183 Trainingskarten, 0 Auslassungen).
+- [x] Vite-Renderer- & esbuild-Electron-Build (`npm.cmd run build`): erfolgreich.
+- [x] Windows-Installer (`release\SIGMA-ANALYSE Setup 2.0.0.exe`, 105,75 MB) & Portable `.exe` (`release\SIGMA-ANALYSE-Portable-2.0.0.exe`, 95,75 MB) erfolgreich gebaut.
+- [x] Smoke-Test der gepackten `.exe`: startet sauber (`pid` läuft, `82,2 MB`), legt `%APPDATA%\SIGMA-ANALYSE\sigma-analyse.sqlite` (WAL-Modus) und `stockfish/`-Ordner korrekt an.
+- [x] Änderungen sauber committet & auf `Maxknuff/SIGMAANALYSE` (`main`) gepusht.

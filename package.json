@@ -1,36 +1,102 @@
 {
-  "name": "sigmaanalyse",
-  "version": "1.0.0",
+  "name": "sigma-analyse",
+  "productName": "SIGMA-ANALYSE",
+  "version": "2.0.0",
   "private": true,
-  "description": "Kostenlose, moderne Schach-Analyse- und Trainingsplattform mit Chess.com-Import und lokaler Stockfish-WASM-Engine",
+  "description": "Lokale Windows-Schachanalyse- und Trainingssoftware mit nativer Stockfish-19-Engine, SQLite und automatischer 500-Partien-Hintergrundanalyse",
+  "main": "dist-electron/main.cjs",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win nsis portable",
+    "lint": "eslint src electron tests",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
-    "copy:stockfish": "node scripts/copy-stockfish.mjs"
+    "icon:gen": "node scripts/generate-icon.mjs"
   },
   "dependencies": {
     "chess.js": "^1.4.0",
-    "dexie": "^4.4.7",
     "lucide-react": "^1.96.0",
-    "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
     "recharts": "^3.11.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.5",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.15.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
+    "@typescript-eslint/parser": "^8.77.0",
+    "@vitejs/plugin-react": "^5.1.2",
+    "electron": "^40.0.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
     "eslint": "^9.39.0",
-    "eslint-config-next": "^16.5.3",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
+    "vite": "^7.3.1",
     "vitest": "^3.2.4"
+  },
+  "build": {
+    "appId": "de.sigmaanalyse.desktop",
+    "productName": "SIGMA-ANALYSE",
+    "copyright": "Copyright © 2026 SIGMA-ANALYSE",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-renderer/**/*",
+      "dist-electron/**/*",
+      "public/stockfish/STOCKFISH_LICENSE.txt",
+      "THIRD_PARTY_NOTICES.md",
+      "LICENSE",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SIGMA-ANALYSE"
+    },
+    "portable": {
+      "artifactName": "SIGMA-ANALYSE-Portable-${version}.exe"
+    }
   }
 }

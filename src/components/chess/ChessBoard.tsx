@@ -82,9 +82,11 @@ const BOARD_THEMES: Record<
 };
 
 const BADGE_STYLE: Record<MoveClassification, { bg: string; label: string }> = {
+  brilliant: { bg: '#0891b2', label: '!!' },
   best: { bg: '#059669', label: '★' },
   excellent: { bg: '#10b981', label: '!' },
   good: { bg: '#3b82f6', label: '✓' },
+  ok: { bg: '#64748b', label: '○' },
   inaccuracy: { bg: '#d97706', label: '?!' },
   mistake: { bg: '#ea580c', label: '?' },
   blunder: { bg: '#dc2626', label: '??' },

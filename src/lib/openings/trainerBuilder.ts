@@ -3,13 +3,17 @@ import type {
   StoredAnalysis,
   StoredGame,
   TrainerCard,
+  TrainerCardKind,
   TrainerExpectedMove,
+  TrainingDiagnostics,
 } from '@/types/chess';
 import { hashString, parsePgnMoves } from '@/lib/chess/pgnParser';
+import { formatScore } from '@/lib/chess/evalMath';
 
-export interface RepertoireTreeNode {
+interface RepertoireNode {
   fen: string;
   ply: number;
+  moveNumber: number;
   userColor: PlayerColor;
   eco: string;
   openingName: string;
@@ -35,48 +39,90 @@ export interface RepertoireTreeNode {
 export type TrainerDifficulty = 'beginner' | 'intermediate' | 'advanced';
 
 /**
- * Build personalized opening trainer flashcards exclusively from the user's own imported games
- * and (when available) Stockfish analyses. Positions with recurring mistakes are prioritized!
+ * Repaired Training Builder:
+ * - Uses ALL eligible imported games (no silent minVisits=2 cutoff, no silent 300-card truncation!)
+ * - Generates BOTH Opening Repertoire cards (plies 1..16) AND Mistake/Tactic/Defense/Endgame cards
+ *   from FULL game length using completed Stockfish analyses.
+ * - Produces a transparent TrainingDiagnostics summary explaining every excluded game and reason.
  */
-export function buildTrainerCardsFromGames(
+export function buildTrainerDataFromGames(
   games: StoredGame[],
   analysesByGameId: Map<string, StoredAnalysis>,
   existingCards: TrainerCard[] = [],
-  options: { maxPly?: number; minVisits?: number } = {}
-): TrainerCard[] {
-  const maxPly = options.maxPly ?? 14;
-  const minVisits = options.minVisits ?? 1;
+  options: { maxOpeningPly?: number; maxCards?: number } = {}
+): { cards: TrainerCard[]; diagnostics: TrainingDiagnostics } {
+  const maxOpeningPly = options.maxOpeningPly ?? 16;
+  const maxCards = options.maxCards ?? 5000;
 
   const existingMap = new Map(existingCards.map((c) => [c.id, c]));
-  const nodeMap = new Map<string, RepertoireTreeNode>();
+  const openingNodes = new Map<string, RepertoireNode>();
+  const tacticCardsMap = new Map<string, TrainerCard>();
 
-  const standardGames = games.filter((g) => g.isStandardVariant && g.pgn);
+  const excludedBuckets = new Map<string, { count: number; sampleGameIds: string[] }>();
+  const addExcluded = (reason: string, gameId: string) => {
+    const b = excludedBuckets.get(reason) ?? { count: 0, sampleGameIds: [] };
+    b.count++;
+    if (b.sampleGameIds.length < 5) b.sampleGameIds.push(gameId);
+    excludedBuckets.set(reason, b);
+  };
 
-  for (const game of standardGames) {
-    const parsed = parsePgnMoves(game.pgn);
-    if (parsed.moves.length === 0) continue;
+  let eligibleGames = 0;
+  let analyzedGames = 0;
+  let processedGames = 0;
 
-    const analysis = analysesByGameId.get(game.id);
-    const analyzedByPly = new Map<number, StoredAnalysis['moves'][number]>();
-    if (analysis) {
-      for (const am of analysis.moves) {
-        analyzedByPly.set(am.ply, am);
-      }
+  for (const game of games) {
+    if (!game.isStandardVariant) {
+      addExcluded(`Nicht unterstützte Variante (${game.rules || 'Sondervariante'})`, game.id);
+      continue;
+    }
+    if (!game.pgn || game.pgn.trim().length === 0) {
+      addExcluded('Keine PGN-Daten in der Partie vorhanden', game.id);
+      continue;
     }
 
-    const limit = Math.min(maxPly, parsed.moves.length);
-    for (let i = 0; i < limit; i++) {
+    const parsed = parsePgnMoves(game.pgn);
+    if (parsed.error) {
+      addExcluded(`Ungültige PGN-Syntax: ${parsed.error}`, game.id);
+      continue;
+    }
+    if (parsed.moves.length === 0) {
+      addExcluded('Partie enthält 0 gültige Züge (z. B. sofort abgebrochen)', game.id);
+      continue;
+    }
+
+    // Check that the user actually played at least one move
+    const userMovesInGame = parsed.moves.filter((m) => m.color === game.userColor);
+    if (userMovesInGame.length === 0) {
+      addExcluded('Kein Zug der eigenen Spielerfarbe vorhanden', game.id);
+      continue;
+    }
+
+    eligibleGames++;
+    processedGames++;
+
+    const analysis = analysesByGameId.get(game.id);
+    if (analysis) analyzedGames++;
+
+    const analyzedByPly = new Map<number, StoredAnalysis['moves'][number]>();
+    if (analysis) {
+      for (const am of analysis.moves) analyzedByPly.set(am.ply, am);
+    }
+
+    // 1. Opening Repertoire Nodes (no artificial minVisits drop!)
+    const openingLimit = Math.min(maxOpeningPly, parsed.moves.length);
+    for (let i = 0; i < openingLimit; i++) {
       const m = parsed.moves[i];
       if (m.color !== game.userColor) continue;
 
       const fenKey = m.fenBefore.split(' ').slice(0, 4).join(' ');
-      const nodeKey = `${game.ownerUsername}|${game.userColor}|${fenKey}`;
+      const nodeKey = `open|${game.ownerUsername}|${game.userColor}|${fenKey}`;
 
-      let node = nodeMap.get(nodeKey);
+      let node = openingNodes.get(nodeKey);
       if (!node) {
         node = {
           fen: m.fenBefore,
           ply: m.ply,
+          moveNumber: m.moveNumber,
           userColor: game.userColor,
           eco: game.eco || '—',
           openingName: game.openingName || 'Unbekannte Eröffnung',
@@ -85,16 +131,16 @@ export function buildTrainerCardsFromGames(
           mistakeCount: 0,
           sourceGameIds: new Set(),
         };
-        nodeMap.set(nodeKey, node);
+        openingNodes.set(nodeKey, node);
       }
 
       node.sourceGameIds.add(game.id);
-      if (node.openingName === 'Unbekannte Eröffnung' && game.openingName !== 'Unbekannte Eröffnung') {
+      if (node.openingName === 'Unbekannte Eröffnung' && game.openingName && game.openingName !== 'Unbekannte Eröffnung') {
         node.openingName = game.openingName;
         node.eco = game.eco || node.eco;
       }
 
-      const moveEntry = node.moves.get(m.uci) ?? {
+      const entry = node.moves.get(m.uci) ?? {
         uci: m.uci,
         san: m.san,
         count: 0,
@@ -102,11 +148,11 @@ export function buildTrainerCardsFromGames(
         draws: 0,
         losses: 0,
       };
-      moveEntry.count++;
-      if (game.result === 'win') moveEntry.wins++;
-      else if (game.result === 'draw') moveEntry.draws++;
-      else moveEntry.losses++;
-      node.moves.set(m.uci, moveEntry);
+      entry.count++;
+      if (game.result === 'win') entry.wins++;
+      else if (game.result === 'draw') entry.draws++;
+      else entry.losses++;
+      node.moves.set(m.uci, entry);
 
       const am = analyzedByPly.get(m.ply);
       if (am) {
@@ -124,17 +170,101 @@ export function buildTrainerCardsFromGames(
         }
       }
     }
+
+    // 2. Mistake / Tactic / Defense / Endgame Cards from FULL game analyses
+    if (analysis) {
+      for (const am of analysis.moves) {
+        if (!am.isUserMove) continue;
+        if (
+          am.classification !== 'inaccuracy' &&
+          am.classification !== 'mistake' &&
+          am.classification !== 'blunder'
+        ) {
+          continue;
+        }
+        if (!am.bestMoveUci || !am.bestMoveSan || am.bestMoveUci === am.uci) continue;
+        if (am.cpLoss < 60 && am.classification === 'inaccuracy') continue;
+
+        let kind: TrainerCardKind = 'mistake_tactic';
+        if (am.phase === 'endgame') {
+          kind = 'endgame';
+        } else {
+          const sign = am.color === 'white' ? 1 : -1;
+          const beforeCp = (am.evalBefore.type === 'mate' ? (am.evalBefore.value > 0 ? 10000 : -10000) : am.evalBefore.value) * sign;
+          if (beforeCp < -40) kind = 'defense';
+        }
+
+        const fenKey = am.fenBefore.split(' ').slice(0, 4).join(' ');
+        const cardKey = `tac|${game.ownerUsername}|${game.userColor}|${fenKey}`;
+        const id = `tac:${hashString(cardKey)}`;
+
+        if (tacticCardsMap.has(id)) {
+          const existing = tacticCardsMap.get(id)!;
+          existing.mistakeCount++;
+          if (!existing.sourceGameIds.includes(game.id)) {
+            existing.sourceGameIds.push(game.id);
+          }
+          continue;
+        }
+
+        const prev = existingMap.get(id);
+        const now = Date.now();
+        const clsLabel =
+          am.classification === 'blunder'
+            ? 'Blunder'
+            : am.classification === 'mistake'
+            ? 'Fehler'
+            : 'Ungenauigkeit';
+
+        tacticCardsMap.set(id, {
+          id,
+          ownerUsername: game.ownerUsername,
+          kind,
+          fen: am.fenBefore,
+          userColor: game.userColor,
+          eco: game.eco || '—',
+          openingName: game.openingName || 'Unbekannte Eröffnung',
+          ply: am.ply,
+          moveNumber: am.moveNumber,
+          moveHistorySan: parsed.sanList.slice(Math.max(0, am.ply - 7), am.ply - 1),
+          expectedMoves: [
+            {
+              uci: am.bestMoveUci,
+              san: am.bestMoveSan,
+              count: 0,
+              winRate: 100,
+              isEngineBest: true,
+            },
+          ],
+          bestEngineMoveUci: am.bestMoveUci,
+          bestEngineMoveSan: am.bestMoveSan,
+          playedBadMoveSan: am.san,
+          evalBefore: am.evalBefore,
+          evalAfterBad: am.evalAfter,
+          cpLoss: am.cpLoss,
+          explanation: `In deiner Partie gegen ${game.opponentName} führte ${am.moveNumber}.${
+            am.color === 'black' ? '.. ' : ' '
+          }${am.san} (${clsLabel}: ${formatScore(am.evalBefore)} → ${formatScore(
+            am.evalAfter
+          )}, −${am.cpLoss} cp). Stockfish empfiehlt ${am.bestMoveSan}.`,
+          mistakeCount: 1,
+          sourceGameIds: [game.id],
+          attempts: prev?.attempts ?? 0,
+          successes: prev?.successes ?? 0,
+          streak: prev?.streak ?? 0,
+          ease: prev?.ease ?? 2.5,
+          nextDueAt: prev?.nextDueAt ?? now - 1000,
+          lastResult: prev?.lastResult,
+          updatedAt: now,
+        });
+      }
+    }
   }
 
   const now = Date.now();
-  const cards: TrainerCard[] = [];
+  const openingCards: TrainerCard[] = [];
 
-  for (const [nodeKey, node] of nodeMap.entries()) {
-    const visits = node.sourceGameIds.size;
-    // Always keep mistake positions even from 1 game; otherwise honor minVisits
-    if (visits < minVisits && node.mistakeCount === 0) continue;
-
-    // Skip trivial ply-1 positions where we only want deeper lines if user already has plenty of cards
+  for (const [nodeKey, node] of openingNodes.entries()) {
     const expectedMoves: TrainerExpectedMove[] = Array.from(node.moves.values())
       .sort((a, b) => b.count - a.count)
       .map((entry) => ({
@@ -145,7 +275,6 @@ export function buildTrainerCardsFromGames(
         isEngineBest: node.bestEngineMoveUci ? entry.uci === node.bestEngineMoveUci : undefined,
       }));
 
-    // Ensure engine best move is surfaced as a candidate when user made mistakes here
     if (
       node.bestEngineMoveUci &&
       node.bestEngineMoveSan &&
@@ -162,23 +291,25 @@ export function buildTrainerCardsFromGames(
 
     const id = `tr:${hashString(nodeKey)}`;
     const prev = existingMap.get(id);
-    const ownerUsername = nodeKey.split('|')[0];
+    const ownerUsername = nodeKey.split('|')[1];
 
-    cards.push({
+    openingCards.push({
       id,
       ownerUsername,
+      kind: 'opening',
       fen: node.fen,
       userColor: node.userColor,
       eco: node.eco,
       openingName: node.openingName,
       ply: node.ply,
+      moveNumber: node.moveNumber,
       moveHistorySan: node.moveHistorySan,
       expectedMoves,
       bestEngineMoveUci: node.bestEngineMoveUci,
       bestEngineMoveSan: node.bestEngineMoveSan,
       evalBefore: node.evalBefore,
       mistakeCount: node.mistakeCount,
-      sourceGameIds: Array.from(node.sourceGameIds).slice(0, 10),
+      sourceGameIds: Array.from(node.sourceGameIds),
       attempts: prev?.attempts ?? 0,
       successes: prev?.successes ?? 0,
       streak: prev?.streak ?? 0,
@@ -189,33 +320,68 @@ export function buildTrainerCardsFromGames(
     });
   }
 
-  // Prioritize recurring mistakes and frequently reached positions
-  cards.sort((a, b) => {
+  openingCards.sort((a, b) => {
     if (b.mistakeCount !== a.mistakeCount) return b.mistakeCount - a.mistakeCount;
     return b.sourceGameIds.length - a.sourceGameIds.length || a.ply - b.ply;
   });
 
-  return cards.slice(0, 300);
+  const tacticCards = Array.from(tacticCardsMap.values()).sort((a, b) => {
+    if (b.mistakeCount !== a.mistakeCount) return b.mistakeCount - a.mistakeCount;
+    return (b.cpLoss ?? 0) - (a.cpLoss ?? 0);
+  });
+
+  const combined = [...tacticCards, ...openingCards].slice(0, maxCards);
+
+  const mistakeCountFinal = combined.filter((c) => c.kind === 'mistake_tactic' || c.kind === 'defense').length;
+  const endgameCountFinal = combined.filter((c) => c.kind === 'endgame').length;
+  const openingCountFinal = combined.filter((c) => c.kind === 'opening').length;
+
+  const diagnostics: TrainingDiagnostics = {
+    importedGames: games.length,
+    eligibleGames,
+    analyzedGames,
+    processedGames,
+    openingCards: openingCountFinal,
+    mistakeCards: mistakeCountFinal,
+    endgameCards: endgameCountFinal,
+    totalCards: combined.length,
+    excludedReasons: Array.from(excludedBuckets.entries()).map(([reason, data]) => ({
+      reason,
+      count: data.count,
+      sampleGameIds: data.sampleGameIds,
+    })),
+  };
+
+  return { cards: combined, diagnostics };
 }
 
-/**
- * Filter and rank cards for a training session by difficulty level and spaced repetition due time.
- */
-export function selectCardsForDifficulty(
+export function selectCardsForSession(
   cards: TrainerCard[],
-  difficulty: TrainerDifficulty,
-  colorFilter: PlayerColor | 'both' = 'both'
+  options: {
+    mode: 'all' | 'opening' | 'mistakes' | 'endgame';
+    difficulty: TrainerDifficulty;
+    colorFilter: PlayerColor | 'both';
+    nowTs?: number;
+  }
 ): TrainerCard[] {
-  const scoped = cards.filter((c) => colorFilter === 'both' || c.userColor === colorFilter);
-  const now = Date.now();
+  const now = options.nowTs ?? Date.now();
+  let scoped = cards.filter((c) => options.colorFilter === 'both' || c.userColor === options.colorFilter);
+
+  if (options.mode === 'opening') {
+    scoped = scoped.filter((c) => c.kind === 'opening');
+  } else if (options.mode === 'mistakes') {
+    scoped = scoped.filter((c) => c.kind === 'mistake_tactic' || c.kind === 'defense' || c.mistakeCount > 0);
+  } else if (options.mode === 'endgame') {
+    scoped = scoped.filter((c) => c.kind === 'endgame');
+  }
 
   let filtered: TrainerCard[];
-  if (difficulty === 'beginner') {
-    filtered = scoped.filter((c) => c.ply <= 6 || c.mistakeCount > 0);
-  } else if (difficulty === 'intermediate') {
-    filtered = scoped.filter((c) => c.ply >= 3 && c.ply <= 10);
+  if (options.difficulty === 'beginner') {
+    filtered = scoped.filter((c) => c.ply <= 8 || c.mistakeCount > 0);
+  } else if (options.difficulty === 'intermediate') {
+    filtered = scoped.filter((c) => c.ply >= 3 || c.kind !== 'opening');
   } else {
-    filtered = scoped.filter((c) => c.ply >= 5 || c.mistakeCount > 0);
+    filtered = scoped.filter((c) => c.ply >= 5 || c.mistakeCount > 0 || c.kind !== 'opening');
   }
 
   const pool = filtered.length > 0 ? filtered : scoped;
@@ -225,14 +391,11 @@ export function selectCardsForDifficulty(
     const bDue = b.nextDueAt <= now ? 1 : 0;
     if (aDue !== bDue) return bDue - aDue;
     if (a.mistakeCount !== b.mistakeCount) return b.mistakeCount - a.mistakeCount;
-    if (a.nextDueAt !== b.nextDueAt) return a.nextDueAt - b.nextDueAt;
+    if ((b.cpLoss ?? 0) !== (a.cpLoss ?? 0)) return (b.cpLoss ?? 0) - (a.cpLoss ?? 0);
     return b.sourceGameIds.length - a.sourceGameIds.length;
   });
 }
 
-/**
- * Update spaced-repetition scheduling after a user answers a trainer position.
- */
 export function applyTrainerReview(
   card: TrainerCard,
   outcome: 'correct' | 'suboptimal' | 'wrong',
@@ -255,7 +418,7 @@ export function applyTrainerReview(
   } else {
     streak = 0;
     ease = Math.max(1.3, ease - 0.2);
-    intervalHours = 0.25; // Retry in ~15 minutes
+    intervalHours = 0.25;
   }
 
   return {

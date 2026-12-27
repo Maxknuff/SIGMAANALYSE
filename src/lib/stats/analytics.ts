@@ -10,6 +10,7 @@ export interface OverallStats {
   total: number;
   standardCount: number;
   variantCount: number;
+  unanalyzedStandardCount: number;
   wins: number;
   losses: number;
   draws: number;
@@ -36,12 +37,14 @@ export interface QualityStats {
   totalMovesAnalyzed: number;
   avgAcpl: number;
   avgAccuracyEstimate: number;
-  inaccuracies: number;
-  mistakes: number;
-  blunders: number;
+  brilliant: number;
   best: number;
   excellent: number;
   good: number;
+  ok: number;
+  inaccuracies: number;
+  mistakes: number;
+  blunders: number;
   opening: { moves: number; avgAcpl: number; errors: number; blunders: number };
   middlegame: { moves: number; avgAcpl: number; errors: number; blunders: number };
   endgame: { moves: number; avgAcpl: number; errors: number; blunders: number };
@@ -51,6 +54,7 @@ export interface QualityStats {
     opponent: string;
     acpl: number;
     accuracyEstimate: number;
+    brilliant: number;
     blunders: number;
     mistakes: number;
   }>;
@@ -68,7 +72,8 @@ export interface OpeningStatRow {
   winRate: number;
   drawRate: number;
   lossRate: number;
-  scoreRate: number; // (wins + 0.5*draws)/games
+  scoreRate: number;
+  avgUserRating: number | null;
   smallSample: boolean;
   analyzedGames: number;
   avgAcpl: number | null;
@@ -86,8 +91,10 @@ function pct(part: number, total: number): number {
 
 export function computeOverallStats(games: StoredGame[], includeVariants = false): OverallStats {
   const variantCount = games.filter((g) => !g.isStandardVariant).length;
-  const standardCount = games.length - variantCount;
-  const scoped = includeVariants ? games : games.filter((g) => g.isStandardVariant);
+  const standardGames = games.filter((g) => g.isStandardVariant);
+  const standardCount = standardGames.length;
+  const unanalyzedStandardCount = standardGames.filter((g) => !g.analyzed).length;
+  const scoped = includeVariants ? games : standardGames;
 
   let wins = 0;
   let losses = 0;
@@ -152,6 +159,7 @@ export function computeOverallStats(games: StoredGame[], includeVariants = false
     total: scoped.length,
     standardCount,
     variantCount,
+    unanalyzedStandardCount,
     wins,
     losses,
     draws,
@@ -164,9 +172,6 @@ export function computeOverallStats(games: StoredGame[], includeVariants = false
   };
 }
 
-/**
- * Extract real rating progression purely from imported games (never invents missing historical values).
- */
 export function buildRatingHistory(
   games: StoredGame[],
   timeClass?: TimeClass
@@ -199,12 +204,14 @@ export function computeQualityStats(
   let totalMovesAnalyzed = 0;
   let acplWeighted = 0;
   let accWeighted = 0;
-  let inaccuracies = 0;
-  let mistakes = 0;
-  let blunders = 0;
+  let brilliant = 0;
   let best = 0;
   let excellent = 0;
   let good = 0;
+  let ok = 0;
+  let inaccuracies = 0;
+  let mistakes = 0;
+  let blunders = 0;
 
   const phaseAcc = {
     opening: { moves: 0, cpSum: 0, errors: 0, blunders: 0 },
@@ -222,12 +229,14 @@ export function computeQualityStats(
       acplWeighted += u.acpl * u.movesCount;
       accWeighted += u.accuracyEstimate * u.movesCount;
     }
-    inaccuracies += u.inaccuracy;
-    mistakes += u.mistake;
-    blunders += u.blunder;
+    brilliant += u.brilliant ?? 0;
     best += u.best;
     excellent += u.excellent;
     good += u.good;
+    ok += u.ok ?? 0;
+    inaccuracies += u.inaccuracy;
+    mistakes += u.mistake;
+    blunders += u.blunder;
 
     for (const phase of ['opening', 'middlegame', 'endgame'] as const) {
       const b = a.phaseStatsUser[phase];
@@ -243,6 +252,7 @@ export function computeQualityStats(
       opponent: g.opponentName,
       acpl: u.acpl,
       accuracyEstimate: u.accuracyEstimate,
+      brilliant: u.brilliant ?? 0,
       blunders: u.blunder,
       mistakes: u.mistake,
     });
@@ -254,12 +264,14 @@ export function computeQualityStats(
     avgAcpl: totalMovesAnalyzed > 0 ? Math.round(acplWeighted / totalMovesAnalyzed) : 0,
     avgAccuracyEstimate:
       totalMovesAnalyzed > 0 ? Math.round((accWeighted / totalMovesAnalyzed) * 10) / 10 : 0,
-    inaccuracies,
-    mistakes,
-    blunders,
+    brilliant,
     best,
     excellent,
     good,
+    ok,
+    inaccuracies,
+    mistakes,
+    blunders,
     opening: {
       moves: phaseAcc.opening.moves,
       avgAcpl: phaseAcc.opening.moves > 0 ? Math.round(phaseAcc.opening.cpSum / phaseAcc.opening.moves) : 0,
@@ -313,6 +325,12 @@ export function computeOpeningStats(
     const draws = list.filter((g) => g.result === 'draw').length;
     const gamesCount = list.length;
 
+    const ratedList = list.filter((g) => typeof g.userRating === 'number' && g.userRating > 0);
+    const avgUserRating =
+      ratedList.length > 0
+        ? Math.round(ratedList.reduce((acc, g) => acc + (g.userRating as number), 0) / ratedList.length)
+        : null;
+
     let analyzedGames = 0;
     let acplSum = 0;
     let totalMistakesAndBlunders = 0;
@@ -353,6 +371,7 @@ export function computeOpeningStats(
       drawRate: pct(draws, gamesCount),
       lossRate: pct(losses, gamesCount),
       scoreRate: pct(wins + draws * 0.5, gamesCount),
+      avgUserRating,
       smallSample: gamesCount < smallSampleThreshold,
       analyzedGames,
       avgAcpl: analyzedGames > 0 ? Math.round(acplSum / analyzedGames) : null,
@@ -360,7 +379,7 @@ export function computeOpeningStats(
       commonMistakeCount,
       recentWinRate,
       trendDelta,
-      sampleGameIds: list.slice(-5).map((g) => g.id).reverse(),
+      sampleGameIds: list.slice(-6).map((g) => g.id).reverse(),
     });
   }
 

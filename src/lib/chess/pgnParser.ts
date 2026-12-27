@@ -1,5 +1,11 @@
 import { Chess } from 'chess.js';
-import type { GameResult, PlayerColor, StoredGame, TimeClass } from '@/types/chess';
+import type {
+  GameResult,
+  PgnAnnotationMeta,
+  PlayerColor,
+  StoredGame,
+  TimeClass,
+} from '@/types/chess';
 import { lookupOpeningByMoves, parseEcoUrlName } from '@/lib/openings/ecoDatabase';
 
 export interface ChessComArchiveGameRaw {
@@ -28,11 +34,11 @@ export interface ParsedMoveStep {
   fenAfter: string;
   inCheck: boolean;
   isCheckmate: boolean;
+  clockSeconds?: number;
+  evalTagWhite?: { type: 'cp' | 'mate'; value: number };
+  comment?: string;
 }
 
-/**
- * Deterministic 32-bit FNV-1a hex hash for deduplicating manual PGN imports.
- */
 export function hashString(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
@@ -50,6 +56,124 @@ export function extractPgnHeaders(pgn: string): Record<string, string> {
     headers[match[1]] = match[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
   }
   return headers;
+}
+
+/**
+ * Parse a `[%eval ...]` tag value into a White-perspective EngineScore.
+ * Examples: "0.35" -> +35cp, "-1.20" -> -120cp, "#3" -> mate +3, "#-2" -> mate -2
+ */
+export function parseEvalTagValue(raw: string): { type: 'cp' | 'mate'; value: number } | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const mateMatch = trimmed.match(/^(M|#)(-?)(\d+)$/i) ?? trimmed.match(/^(-?)(M|#)(\d+)$/i);
+  if (mateMatch) {
+    const neg = mateMatch[1] === '-' || mateMatch[2] === '-';
+    const n = Number(mateMatch[3]);
+    if (Number.isFinite(n) && n > 0) {
+      return { type: 'mate', value: neg ? -n : n };
+    }
+  }
+  const num = Number(trimmed);
+  if (Number.isFinite(num)) {
+    return { type: 'cp', value: Math.round(num * 100) };
+  }
+  return undefined;
+}
+
+/**
+ * Parse a `[%clk HH:MM:SS(.d)]` tag into seconds.
+ */
+export function parseClockTagSeconds(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  const parts = trimmed.split(':').map(Number);
+  if (parts.some((p) => !Number.isFinite(p))) return undefined;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 1) return parts[0];
+  return undefined;
+}
+
+/**
+ * Inspect PGN text for `[%eval]`, `[%clk]`, and human comments so we honestly label
+ * whether external/Chess.com annotations are actually present.
+ */
+export function extractPgnAnnotationMeta(pgn: string): PgnAnnotationMeta {
+  const evalMatches = pgn.match(/\[%eval\s+[^\]]+\]/gi) ?? [];
+  const clkMatches = pgn.match(/\[%clk\s+[^\]]+\]/gi) ?? [];
+
+  // Strip header lines before checking comments
+  const movetext = pgn.replace(/^\s*\[[^\]]*\]\s*$/gm, '');
+  const comments = movetext.match(/\{[^}]*\}/g) ?? [];
+  const meaningfulComments = comments.filter((c) => {
+    const cleaned = c.replace(/^\{|\}$/g, '').replace(/\[%[^\]]+\]/g, '').trim();
+    return cleaned.length > 0;
+  });
+
+  return {
+    hasEvalTags: evalMatches.length > 0,
+    hasClockTags: clkMatches.length > 0,
+    hasComments: meaningfulComments.length > 0,
+    evalCount: evalMatches.length,
+    clockCount: clkMatches.length,
+    commentCount: meaningfulComments.length,
+  };
+}
+
+/**
+ * Extract per-move inline comments (after removing variations) indexed by ply (1-based).
+ */
+function extractMoveAnnotationsByPly(pgn: string): Map<number, {
+  clockSeconds?: number;
+  evalTagWhite?: { type: 'cp' | 'mate'; value: number };
+  comment?: string;
+}> {
+  const map = new Map<
+    number,
+    {
+      clockSeconds?: number;
+      evalTagWhite?: { type: 'cp' | 'mate'; value: number };
+      comment?: string;
+    }
+  >();
+
+  // Remove headers
+  let text = pgn.replace(/^\s*\[[^\]]*\]\s*$/gm, ' ');
+
+  // Remove nested parenthetical variations while preserving comments attached to main line
+  let prev = '';
+  while (prev !== text) {
+    prev = text;
+    text = text.replace(/\([^()]*\)/g, ' ');
+  }
+
+  // Tokenize comments and main-line tokens
+  const tokenRegex = /\{[^}]*\}|\S+/g;
+  let ply = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(text)) !== null) {
+    const tok = match[0];
+    if (tok.startsWith('{') && tok.endsWith('}')) {
+      if (ply <= 0) continue;
+      const body = tok.slice(1, -1);
+      const entry = map.get(ply) ?? {};
+      const evalM = body.match(/\[%eval\s+([^\]]+)\]/i);
+      if (evalM) entry.evalTagWhite = parseEvalTagValue(evalM[1]);
+      const clkM = body.match(/\[%clk\s+([^\]]+)\]/i);
+      if (clkM) entry.clockSeconds = parseClockTagSeconds(clkM[1]);
+      const plain = body.replace(/\[%[^\]]+\]/g, '').replace(/\s+/g, ' ').trim();
+      if (plain) entry.comment = entry.comment ? `${entry.comment} ${plain}` : plain;
+      map.set(ply, entry);
+      continue;
+    }
+
+    // Skip move numbers, NAGs, results
+    if (/^\d+\.+$/.test(tok) || /^\$\d+$/.test(tok) || tok === '1-0' || tok === '0-1' || tok === '1/2-1/2' || tok === '*') {
+      continue;
+    }
+    ply++;
+  }
+
+  return map;
 }
 
 export function normalizeTimeClass(raw?: string): TimeClass {
@@ -120,24 +244,24 @@ export function archiveKeyFromTimestamp(epochSeconds: number): string {
   return `${year}-${month}`;
 }
 
-/**
- * Parse a PGN into a list of step-by-step positions and moves for the board and engine.
- * Throws only if completely unparseable; otherwise returns clean moves.
- */
 export function parsePgnMoves(pgn: string): {
   headers: Record<string, string>;
   startFen: string;
   moves: ParsedMoveStep[];
   sanList: string[];
+  annotationMeta: PgnAnnotationMeta;
   error?: string;
 } {
   const headers = extractPgnHeaders(pgn);
+  const annotationMeta = extractPgnAnnotationMeta(pgn);
   const defaultStart = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   const startFen = headers.FEN && headers.SetUp === '1' ? headers.FEN : defaultStart;
 
   if (!pgn || pgn.trim().length === 0) {
-    return { headers, startFen, moves: [], sanList: [], error: 'Leere PGN-Daten.' };
+    return { headers, startFen, moves: [], sanList: [], annotationMeta, error: 'Leere PGN-Daten.' };
   }
+
+  const annotations = extractMoveAnnotationsByPly(pgn);
 
   const loader = new Chess();
   try {
@@ -148,6 +272,7 @@ export function parsePgnMoves(pgn: string): {
       startFen,
       moves: [],
       sanList: [],
+      annotationMeta,
       error: err instanceof Error ? err.message : 'Ungültige PGN-Datei.',
     };
   }
@@ -159,7 +284,14 @@ export function parsePgnMoves(pgn: string): {
       replay.load(headers.FEN);
     }
   } catch {
-    return { headers, startFen, moves: [], sanList: [], error: 'Ungültige Startstellung (FEN).' };
+    return {
+      headers,
+      startFen,
+      moves: [],
+      sanList: [],
+      annotationMeta,
+      error: 'Ungültige Startstellung (FEN).',
+    };
   }
 
   const actualStartFen = replay.fen();
@@ -178,6 +310,7 @@ export function parsePgnMoves(pgn: string): {
     const fenAfter = replay.fen();
     const color: PlayerColor = applied.color === 'w' ? 'white' : 'black';
     const ply = i + 1;
+    const ann = annotations.get(ply);
     moves.push({
       ply,
       moveNumber: Math.floor(i / 2) + 1,
@@ -191,32 +324,25 @@ export function parsePgnMoves(pgn: string): {
       fenAfter,
       inCheck: replay.inCheck(),
       isCheckmate: replay.isCheckmate(),
+      clockSeconds: ann?.clockSeconds,
+      evalTagWhite: ann?.evalTagWhite,
+      comment: ann?.comment,
     });
     sanList.push(applied.san);
   }
 
-  return { headers, startFen: actualStartFen, moves, sanList };
+  return { headers, startFen: actualStartFen, moves, sanList, annotationMeta };
 }
 
-/**
- * Split a multi-game PGN text into individual PGN strings.
- */
 export function splitMultiPgn(rawText: string): string[] {
   const normalized = rawText.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
-
-  // Split right before each [Event "..."] header block when preceded by blank line or end of previous game
-  const chunks = normalized
+  return normalized
     .split(/\n{2,}(?=\[Event\s+")/g)
     .map((c) => c.trim())
     .filter((c) => c.length > 0);
-
-  return chunks;
 }
 
-/**
- * Resolve opening information without fabricating names for unknown positions.
- */
 export function resolveOpening(
   headers: Record<string, string>,
   sanList: string[],
@@ -259,10 +385,6 @@ export function resolveOpening(
   };
 }
 
-/**
- * Normalize a Chess.com archive game object into a StoredGame.
- * Returns null if essential data is missing.
- */
 export function normalizeChessComGame(
   raw: ChessComArchiveGameRaw,
   ownerUsername: string
@@ -274,7 +396,6 @@ export function normalizeChessComGame(
 
   const isWhite = whiteName.toLowerCase() === ownerLower;
   const isBlack = blackName.toLowerCase() === ownerLower;
-  // Default to white only if username does not match either side (e.g. edge case)
   const userColor: PlayerColor = isBlack && !isWhite ? 'black' : 'white';
   const opponentName = userColor === 'white' ? blackName : whiteName;
 
@@ -292,7 +413,13 @@ export function normalizeChessComGame(
 
   const parsed = isStandardVariant && pgn
     ? parsePgnMoves(pgn)
-    : { headers, startFen: '', moves: [], sanList: [] };
+    : {
+        headers,
+        startFen: '',
+        moves: [],
+        sanList: [],
+        annotationMeta: extractPgnAnnotationMeta(pgn),
+      };
 
   const pgnResult = resolvePgnResult(headers.Result);
   const result = mapChessComResultToUser(pgnResult, userColor, raw.white?.result, raw.black?.result);
@@ -314,9 +441,13 @@ export function normalizeChessComGame(
   const idSource = raw.url?.trim() || `${whiteName}|${blackName}|${endTime}|${pgn}`;
   const id = raw.url?.trim() ? `cc:${raw.url.trim()}` : `pgn:${hashString(idSource)}`;
 
+  const hasAnnotatedEvals = parsed.annotationMeta.hasEvalTags;
+  const dataSourceLabel = hasAnnotatedEvals ? 'chesscom_annotated_pgn' : 'chesscom_game_only';
+
   return {
     id,
     source: 'chesscom',
+    dataSourceLabel,
     ownerUsername: ownerLower,
     url: raw.url,
     pgn,
@@ -345,14 +476,13 @@ export function normalizeChessComGame(
     moveCount: Math.ceil(parsed.moves.length / 2),
     plyCount: parsed.moves.length,
     archiveKey: archiveKeyFromTimestamp(endTime),
+    hasChessComAnnotations: hasAnnotatedEvals,
+    pgnMeta: parsed.annotationMeta,
     analyzed: false,
     createdAt: Date.now(),
   };
 }
 
-/**
- * Parse a manual single-game PGN string into a StoredGame.
- */
 export function normalizeManualPgnGame(
   pgn: string,
   ownerUsername: string
@@ -409,10 +539,14 @@ export function normalizeManualPgnGame(
   const idKey = headers.Link?.trim() || `${whiteName}|${blackName}|${rawDate ?? ''}|${parsed.sanList.join(' ')}`;
   const id = `pgn:${hashString(idKey)}`;
 
+  const hasAnnotatedEvals = parsed.annotationMeta.hasEvalTags;
+  const isChessCom = /chess\.com/i.test(headers.Site ?? '') || /chess\.com/i.test(headers.Link ?? '');
+
   return {
     game: {
       id,
-      source: 'pgn',
+      source: isChessCom ? 'chesscom' : 'pgn',
+      dataSourceLabel: hasAnnotatedEvals ? 'chesscom_annotated_pgn' : 'chesscom_game_only',
       ownerUsername: ownerLower,
       url: headers.Link,
       pgn: trimmed,
@@ -441,6 +575,8 @@ export function normalizeManualPgnGame(
       moveCount: Math.ceil(parsed.moves.length / 2),
       plyCount: parsed.moves.length,
       archiveKey: archiveKeyFromTimestamp(endTime),
+      hasChessComAnnotations: hasAnnotatedEvals,
+      pgnMeta: parsed.annotationMeta,
       analyzed: false,
       createdAt: Date.now(),
     },
