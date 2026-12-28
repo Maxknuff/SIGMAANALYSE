@@ -12,23 +12,21 @@
   - `tests/v251SyncBugfix.test.ts`: Neuer Test für `Age`-Header & `/pgn`-Fund bei gleicher Anzahl.
 
 ## 2. Wo wurde aufgehört?
-- **`typecheck`, `lint` und `test` (`10/10` Dateien, `41/41` Tests) sind grün.**
-- **Offen (`BUG-011`):** Commit & Push, `npm.cmd run dist:win`, Smoke-Test, Git-Tag `v2.5.2`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
+- **Alle Aufgaben bis einschließlich `BUG-011` sind abgeschlossen (`[x] DONE`).**
+- Veröffentlichtes Release: **`v2.5.2`** (Tag auf `411c58f`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.2
+  - `SIGMA-ANALYSE.Setup.2.5.2.exe` (`110.940.685` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.2/SIGMA-ANALYSE.Setup.2.5.2.exe
+  - `SIGMA-ANALYSE-Portable-2.5.2.exe` (`100.438.674` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.2/SIGMA-ANALYSE-Portable-2.5.2.exe
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
 - `npm.cmd run lint` → Exit 0
-- `npm.cmd test` → `10/10` Dateien, **`40/40` Tests bestanden** (`6,38 s`)
-- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.5.1`, Portable `2.5.1`, Unpacked `2.5.1.0`, Commit `5a04971`)
-- Live-Proof & E2E-EXE-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie ohne `tymon301017`):
-  - Trotz JSON `HTTP 304`: `2026-12: JSON 304, aber 1 neue Partie(n) über offizielles PGN-Archiv gefunden!`
-  - `879 → 880` Partien (`cc:https://www.chess.com/game/live/94b37aee-0231-11f2-abce-4e823d01000f`), eingereiht mit **`phase: 1, priority: 3500`**.
-  - Dedup-Prüfung: `0` Duplikate zwischen `cc:<numeric>`, `cc:<uuid>` und `pgn:<hash>`.
-  - Shutdown: `ExitCode=0`, **`0` Restprozesse**, **`0` Stockfish-Prozesse**, `WAL = 0`, **`0` Log-Fehler**.
-- `gh release view v2.5.1` → beide `.exe`-Assets verifiziert.
+- `npm.cmd test` → `10/10` Dateien, **`41/41` Tests bestanden** (`7,66 s`)
+- `npm.cmd run dist:win` → Exit 0 (PE-Versionen: Setup `2.5.2`, Portable `2.5.2`, Unpacked `2.5.2.0`, Commit `411c58f`)
+- Smoke-Test (`release\win-unpacked\SIGMA-ANALYSE.exe` auf DB-Kopie ohne `Artemis_00228`): `2026-12: JSON 304, aber 1 neue Partie(n) über offizielles PGN-Archiv gefunden!` → `884` Partien, `phase: 1, priority: 3500`, `ExitCode=0`, `0` Restprozesse, `WAL = 0`, `0` Log-Fehler.
+- `gh release view v2.5.2` → beide `.exe`-Assets verifiziert.
 
 ## 4. Nächster konkreter Arbeitsschritt
-- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.5.1`.
+- Keine offenen Aufgaben. Neue Entwicklungsaufträge starten sauber vom Stand `v2.5.2`.
 
 ## 6. Umgebungshinweise
 - Windows, **PowerShell 5.1** (`npm.cmd`/`npx.cmd`, `;` statt `&&`).
