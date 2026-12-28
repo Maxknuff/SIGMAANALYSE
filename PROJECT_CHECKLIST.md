@@ -124,7 +124,11 @@
   - [x] Git-Tag `v2.5.1` gepusht (`5a04971`)
   - [x] GitHub-Release `v2.5.1` inkl. beider EXEs veröffentlicht & via `gh release view v2.5.1` verifiziert
 
-- [~] `IN_PROGRESS` **BUG-011**: **`v2.5.2`** — `activeSyncPromise` gegen stille Drops, Elo-Poll (`60s`) auch bei pausierter Analyse, `/pgn`-Abgleich auch bei gleicher Anzahl, Cloudflare-`Age`-Anzeige & `{ profile, sync }`-Toast. Tests (`41/41`) grün; Build & Release folgen.
+- [x] `DONE` **BUG-011**: **`v2.5.2`** — `activeSyncPromise` gegen stille Drops, Elo-Poll (`60s`) auch bei pausierter Analyse, `/pgn`-Abgleich auch bei gleicher Anzahl, Cloudflare-`Age`-Anzeige & `{ profile, sync }`-Toast.
+  - [x] Commit & Push (`411c58f`), `typecheck`/`lint`/`test` (`41/41`)
+  - [x] `npm.cmd run dist:win` (`Setup 2.5.2.exe` `110.940.685` B, `Portable-2.5.2.exe` `100.438.674` B)
+  - [x] Smoke-Test (`Artemis_00228` bei JSON `304` über `/pgn` erkannt, importiert & `phase: 1, priority: 3500`, `ExitCode=0`, `0` Restprozesse, `WAL = 0`, `0` Log-Fehler)
+  - [x] Git-Tag `v2.5.2` & GitHub-Release inkl. beider EXEs verifiziert
 - [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler (`v2.4.0`).
 - [x] `DONE` **TEST-002**: ESLint (`npm.cmd run lint`) — 0 Fehler (`v2.4.0`).
 ## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
