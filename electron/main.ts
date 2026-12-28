@@ -656,12 +656,26 @@ function registerIpcHandlers(): void {
   ipcMain.handle('chesscom:refreshProfile', async () => {
     const settings = db.getSettings();
     if (!settings.username) return null;
-    // v2.5.1 FIX: Both "Profil aktualisieren" and "Neue Partien prüfen" share the exact same
+    // v2.5.1/v2.5.2: Both "Profil aktualisieren" and "Neue Partien prüfen" share the exact same
     // reliable sync service — profile, ratings AND latest games (JSON + PGN cross-check)!
     const syncRes = await queueManager.checkNewGamesFromChessCom(false, false, true);
     const rec = db.getProfile(settings.username);
     broadcast('event:dataChanged', syncRes && syncRes.imported > 0 ? 'games' : 'profile');
-    return rec;
+    return {
+      profile: rec,
+      sync: syncRes
+        ? {
+            imported: syncRes.imported,
+            skipped: syncRes.skipped,
+            found: syncRes.found,
+            errors: syncRes.errors,
+            failedArchives: syncRes.failedArchives,
+            statusReason: syncRes.statusReason,
+            apiCacheAgeSeconds: syncRes.apiCacheAgeSeconds,
+            diagnosticMessage: syncRes.diagnosticMessage,
+          }
+        : null,
+    };
   });
 
   ipcMain.handle(
@@ -711,6 +725,7 @@ function registerIpcHandlers(): void {
             cancelled: syncRes.cancelled,
             diagnosticMessage: syncRes.diagnosticMessage,
             statusReason: syncRes.statusReason,
+            apiCacheAgeSeconds: syncRes.apiCacheAgeSeconds,
             checkedUsername: syncRes.checkedUsername,
             newGameIds: syncRes.insertedIds,
           };
@@ -746,6 +761,7 @@ function registerIpcHandlers(): void {
           cancelled: res.cancelled,
           diagnosticMessage: res.diagnosticMessage,
           statusReason: res.statusReason,
+          apiCacheAgeSeconds: res.apiCacheAgeSeconds,
           checkedUsername: res.checkedUsername,
           newGameIds: res.insertedIds,
         };

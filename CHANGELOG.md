@@ -2,6 +2,26 @@
 
 Alle wesentlichen Änderungen an **SIGMA-ANALYSE** (`Maxknuff/SIGMAANALYSE`) werden hier versioniert dokumentiert.
 
+## [2.5.2] — 2026-12-28
+
+### Behoben (Synchronisierungs-Zuverlässigkeit & ehrliche Chess.com-API-Diagnose)
+- **Keine stillen Abbrüche mehr bei parallelen Syncs (`electron/backgroundWorker.ts`)**:
+  - Ein Klick auf **„Profil aktualisieren“** oder **„Neue Partien prüfen“** während einer laufenden Hintergrundprüfung gibt nun kein `null` mehr zurück, sondern wartet auf die laufende Synchronisierung (`activeSyncPromise`) und liefert das echte Ergebnis (bzw. startet einen erzwungenen Folgelauf).
+- **Hintergrund-Elo-Prüfung läuft auch bei pausierter Stockfish-Analyse**:
+  - Bisher stoppte `onEloPollTick()` die Chess.com-Prüfung komplett, sobald die Analyse-Warteschlange pausiert wurde. Jetzt bleiben Partien- & Rating-Prüfung aktiv (nur das automatische Starten neuer Stockfish-Jobs respektiert `autoRestartBlocked`). Prüfintervall von `90s` auf **`60s`** verkürzt.
+- **Erweiterter `/pgn`-Abgleich (`electron/chesscomClient.ts`)**:
+  - Gleicht auf `update`/`latest`-Prüfungen immer die neuesten 20 Partien aus `/games/YYYY/MM/pgn` gegen JSON ab — nicht erst, wenn die Gesamtanzahl im PGN-Archiv größer ist.
+- **Ehrliche Anzeige des Chess.com-Cloudflare-Cache-Alters (`Age`-Header)**:
+  - Live gemessen auf `api.chess.com/pub/...`: Cloudflare liefert teilweise **`cf-cache-status: HIT` mit `age: 1472s` (~24,5 Min.)** — unabhängig von `Cache-Control: no-cache` oder Query-Parametern.
+  - Das tatsächliche Cache-Alter wird nun aus dem HTTP-`Age`-Header ausgelesen und im Diagnose-Toast angezeigt (z. B. *„· Chess.com-API-Cache: ~25 Min. alt“*), sodass sofort klar ist, ob Chess.com eine frische Partie noch verzögert ausliefert.
+- **„Profil aktualisieren“ zeigt das echte Sync-Ergebnis**:
+  - Gibt nun strukturierte `{ profile, sync }`-Ergebnisse zurück und zeigt die genaue Anzahl neuer Partien, den Archivstatus oder das API-Cache-Alter im Toast an statt eines pauschalen Standardtextes.
+
+### Tests
+- `tests/v251SyncBugfix.test.ts` erweitert (Cloudflare-`Age`-Header-Ausgabe und `/pgn`-Fund trotz gleicher Partienanzahl wie im veralteten JSON-Archiv).
+
+---
+
 ## [2.5.1] — 2026-12-27
 
 ### Kritischer Bugfix (Chess.com-Partienerkennung)

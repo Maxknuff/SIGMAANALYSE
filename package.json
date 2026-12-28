@@ -1,7 +1,7 @@
 {
   "name": "sigma-analyse",
   "productName": "SIGMA-ANALYSE",
-  "version": "2.5.1",
+  "version": "2.5.2",
   "private": true,
   "description": "Lokale Windows-Schachanalyse- und Trainingssoftware mit nativer Stockfish-19-Engine, SQLite und automatischer 500-Partien-Hintergrundanalyse",
   "main": "dist-electron/main.cjs",

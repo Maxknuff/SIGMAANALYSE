@@ -409,4 +409,88 @@ describe('SIGMA-ANALYSE v2.5.1 critical Chess.com game detection bugfix', () => 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('surfaces Cloudflare Age header honestly and catches newer /pgn game even when JSON & PGN counts match', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sigma-v252-age-'));
+    const db = new LocalDatabase(path.join(tmpDir, 'sigma-analysis.db'));
+    const arch = nowArchiveInfo();
+
+    try {
+      const t0 = Math.floor(Date.now() / 1000) - 3600;
+      const oldJson = makeRawJsonGame({
+        idNum: 700001,
+        white: 'withoutMax',
+        black: 'OlderOpp',
+        whiteRating: 900,
+        blackRating: 890,
+        endTime: t0,
+        timeClass: 'blitz',
+        timeControl: '180',
+        pgnMoves: '1. e4 e5 2. Nf3 Nc6',
+      });
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const dNew = new Date((t0 + 1800) * 1000);
+      const dStr = `${dNew.getUTCFullYear()}.${pad(dNew.getUTCMonth() + 1)}.${pad(dNew.getUTCDate())}`;
+      const tStr = `${pad(dNew.getUTCHours())}:${pad(dNew.getUTCMinutes())}:${pad(dNew.getUTCSeconds())}`;
+
+      // Same count (1 vs 1), BUT /pgn has a NEWER game than stale Cloudflare-cached JSON!
+      const fresherPgn = makePgnBlock({
+        uuid: 'bbbb2222-0231-11f2-abce-4e823d01000f',
+        white: 'withoutMax',
+        black: 'FreshPgnOpp',
+        whiteElo: 908,
+        blackElo: 895,
+        endDate: dStr,
+        endTime: tStr,
+        timeControl: '180',
+        moves: '1. d4 d5 2. c4 e6 3. Nc3 Nf6',
+      });
+
+      const mockFetch: FetchLike = async (url) => {
+        if (url.endsWith('/games/archives')) {
+          return new Response(JSON.stringify({ archives: [arch.url] }), { status: 200 });
+        }
+        if (url === arch.url) {
+          return new Response(JSON.stringify({ games: [oldJson] }), {
+            status: 200,
+            headers: { age: '1472', 'cf-cache-status': 'HIT' },
+          });
+        }
+        if (url === `${arch.url}/pgn`) {
+          return new Response(fresherPgn, { status: 200, headers: { age: '5' } });
+        }
+        return new Response('', { status: 404 });
+      };
+
+      const res = await importChessComArchiveGames({
+        db,
+        username: 'withoutmax',
+        mode: 'update',
+        forceRefresh: true,
+        fetchImpl: mockFetch,
+        interArchiveDelayMs: 0,
+        retryBaseMs: 1,
+      });
+
+      expect(res.apiCacheAgeSeconds).toBe(1472);
+      expect(res.imported).toBe(2);
+      expect(res.insertedIds).toContain('cc:https://www.chess.com/game/live/bbbb2222-0231-11f2-abce-4e823d01000f');
+
+      // Second run with stale Age header & 0 new games MUST mention the ~25 Min. cache age honestly!
+      const resCached = await importChessComArchiveGames({
+        db,
+        username: 'withoutmax',
+        mode: 'update',
+        forceRefresh: true,
+        fetchImpl: mockFetch,
+        interArchiveDelayMs: 0,
+        retryBaseMs: 1,
+      });
+      expect(resCached.imported).toBe(0);
+      expect(resCached.diagnosticMessage).toContain('25 Min.');
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

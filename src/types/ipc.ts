@@ -89,7 +89,19 @@ export interface SigmaDesktopApi {
 
   // Chess.com sync & import
   connectProfile: (username: string, backfillLimit?: number) => Promise<StoredProfileRecord>;
-  refreshProfile: () => Promise<StoredProfileRecord | null>;
+  refreshProfile: () => Promise<{
+    profile: StoredProfileRecord | null;
+    sync: {
+      imported: number;
+      skipped: number;
+      found: number;
+      errors: number;
+      failedArchives: number;
+      statusReason: string;
+      apiCacheAgeSeconds: number | null;
+      diagnosticMessage: string;
+    } | null;
+  } | null>;
   importGames: (opts: {
     mode: 'backfill' | 'latest' | 'range' | 'all' | 'update' | 'resume';
     limit?: number;
@@ -105,6 +117,7 @@ export interface SigmaDesktopApi {
     cancelled: boolean;
     diagnosticMessage?: string;
     statusReason?: 'new_games' | 'up_to_date' | 'unchanged_304' | 'api_error' | 'import_error' | 'cancelled';
+    apiCacheAgeSeconds?: number | null;
     checkedUsername?: string;
     newGameIds?: string[];
   }>;

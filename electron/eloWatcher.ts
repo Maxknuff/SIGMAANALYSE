@@ -6,7 +6,7 @@ export type TrackedTimeClass = 'rapid' | 'blitz' | 'bullet';
 export const TRACKED_TIME_CLASSES: readonly TrackedTimeClass[] = ['rapid', 'blitz', 'bullet'] as const;
 
 export const ELO_SYNC_STATE_KV_KEY = 'elo_sync_state';
-export const ELO_POLL_INTERVAL_MS = 90_000; // Lightweight 1-request /stats poll every 90s
+export const ELO_POLL_INTERVAL_MS = 60_000; // Lightweight 1-request /stats poll every 60s
 export const ELO_RETRY_DELAYS_MS = [30_000, 60_000, 90_000, 120_000, 180_000] as const;
 export const ELO_MAX_FAST_RETRIES = 20;
 

@@ -303,9 +303,17 @@ export const DesktopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const refreshProfile = useCallback(async () => {
     if (!window.sigmaApi) return;
     try {
-      await window.sigmaApi.refreshProfile();
+      const res = await window.sigmaApi.refreshProfile();
       await refreshAllData();
-      pushToast('Profil, Ratings und neueste Partien geprüft.', 'success');
+      const sync = res?.sync;
+      if (sync?.diagnosticMessage) {
+        pushToast(
+          sync.diagnosticMessage,
+          sync.imported > 0 ? 'success' : sync.failedArchives > 0 ? 'warning' : 'info'
+        );
+      } else {
+        pushToast('Profil, Ratings und neueste Partien geprüft.', 'success');
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Profilabruf fehlgeschlagen.', 'error');
     }

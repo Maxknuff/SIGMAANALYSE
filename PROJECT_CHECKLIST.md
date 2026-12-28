@@ -124,10 +124,11 @@
   - [x] Git-Tag `v2.5.1` gepusht (`5a04971`)
   - [x] GitHub-Release `v2.5.1` inkl. beider EXEs veröffentlicht & via `gh release view v2.5.1` verifiziert
 
-## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
+- [~] `IN_PROGRESS` **BUG-011**: **`v2.5.2`** — `activeSyncPromise` gegen stille Drops, Elo-Poll (`60s`) auch bei pausierter Analyse, `/pgn`-Abgleich auch bei gleicher Anzahl, Cloudflare-`Age`-Anzeige & `{ profile, sync }`-Toast. Tests (`41/41`) grün; Build & Release folgen.
 - [x] `DONE` **TEST-001**: TypeScript (`npm.cmd run typecheck`) — 0 Fehler (`v2.4.0`).
 - [x] `DONE` **TEST-002**: ESLint (`npm.cmd run lint`) — 0 Fehler (`v2.4.0`).
-- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP-, v2.4.0-, v2.5.0- & v2.5.1-Sync-Tests (`npm.cmd test`) — `10/10` Dateien, **`40/40` Tests bestanden**.
+## Tests & Veröffentlichung (`TEST-*`, `REL-*`)
+- [x] `DONE` **TEST-003**: Unit-, Fehler-, Crash-Recovery-, ZIP-, v2.4.0-, v2.5.0-, v2.5.1- & v2.5.2-Sync-Tests (`npm.cmd test`) — `10/10` Dateien, **`41/41` Tests bestanden**.
 - [x] `DONE` **TEST-004**: Live-API-Benchmark (`withoutmax`, alle 12 Archive) — **`877/877`**, `0` Fehler, `138 MB` RSS / `35 MB` Heap, `8,07 MB` DB, 2. Lauf `0` Duplikate.
 - [x] `DONE` **REL-001**: GitHub-Release **`v2.1.0`** veröffentlicht.
 - [x] `DONE` **REL-002**: Quellcode **`v2.2.0`** gepusht (`6e6101c`).

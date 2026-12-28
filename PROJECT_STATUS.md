@@ -4,10 +4,10 @@
 
 ## Projektübersicht
 - **Projektname:** SIGMA-ANALYSE (GitHub: `https://github.com/Maxknuff/SIGMAANALYSE`, Branch: `main`) — **nicht** `SIGMACHESS`
-- **Aktuelle Programmversion:** **`2.5.1`** (veröffentlicht als GitHub-Release **`v2.5.1`** inkl. beider Windows-EXEs, Tag auf Commit `5a04971`)
-- **Aktueller Entwicklungsstand:** **`v2.5.1` kritischer Chess.com-Partienerkennungs-Bugfix vollständig abgeschlossen, getestet (`40/40`), live in der kompilierten EXE verifiziert (`JSON 304 → PGN-Fund tymon301017 → Import + Priorität 3500`, `0` Duplikate, `0` Log-Fehler) und auf GitHub Releases veröffentlicht.**
-- **Letzte Aktualisierung:** `2026-12-27T21:33+01:00`
-- **Aktuell bearbeiteter Bereich:** Keine offene Aufgabe — nächster Entwicklungsauftrag startet sauber vom Stand `v2.5.1`.
+- **Aktuelle Programmversion:** **`2.5.2`** (Release `v2.5.2` in Vorbereitung; vorheriges Release: **`v2.5.1`**, Tag `5a04971`)
+- **Aktueller Entwicklungsstand:** **`v2.5.2` Sync-Zuverlässigkeit, pausierungsunabhängiges Elo-Polling (`60s`), `activeSyncPromise`, erweiterter `/pgn`-Abgleich & Cloudflare-`Age`-Transparenz fertig, getestet (`41/41`), Lint & Typecheck grün.**
+- **Letzte Aktualisierung:** `2026-12-28T15:55+01:00`
+- **Aktuell bearbeiteter Bereich:** `BUG-011` — `v2.5.2` committen, Windows-EXEs bauen, smoke-testen und als GitHub-Release veröffentlichen.
 
 ---
 
@@ -28,12 +28,12 @@
 | **Vollständiges Schließen über `X`** | `[x] DONE` | `minimizeToTray: false` Std. + Migration `close_behavior_v240`, `performCleanShutdown`, `isShuttingDown`-Guard, `taskkill /T /F`, `WAL = 0`, `0` Restprozesse |
 | **Professionelles GitHub-README** | `[x] DONE` | Komplett überarbeitet inkl. Badges, Feature-Tabelle, Datenschutz, Fehlerbehebung, Lizenzen & `docs/screenshots/README.md` |
 | **Automatische Elo-Partieerkennung** | `[x] DONE` | Nutzt `fetchStats` (`/stats`), trennt Rapid/Blitz/Bullet, `90s`-Poll, persistentes `elo_sync_state`; **in `v2.5.1` ergänzt:** JSON+PGN-Archivabgleich & Elo-unabhängige Erkennung |
-| **Bugfix Chess.com-Partienerkennung (`v2.5.1`)** | `[x] DONE` | Verifiziert: Installer (`110.940.383` B), Portable (`100.445.525` B), E2E-EXE-Live-Test (`tymon301017` bei JSON `304` über `/pgn` erkannt, importiert & `phase: 1, priority: 3500`), Release `v2.5.1` online |
+| **Bugfix Chess.com-Partienerkennung (`v2.5.1`–`v2.5.2`)** | `[~] IN_PROGRESS` | `v2.5.1` online; `v2.5.2` (`activeSyncPromise`, `60s`-Poll auch bei Pause, `/pgn`-Check auch bei gleicher Anzahl, `Age`-Header-Anzeige, `{profile, sync}`-Toast) getestet (`41/41`), Build & Release folgen |
 
 ---
 
 ## Aktuelle Aufgabe
-- **Keine offene Aufgabe.** Zuletzt abgeschlossen: **`BUG-001`–`BUG-010`** (`[x] DONE`) — **`v2.5.1`** gebaut, live smoke-getestet und auf GitHub Releases veröffentlicht.
+- **`BUG-011` (`[~] IN_PROGRESS`)**: `v2.5.2` committen, Windows-Installer & Portable EXE bauen, smoke-testen und als GitHub-Release `v2.5.2` veröffentlichen.
 
 ---
 

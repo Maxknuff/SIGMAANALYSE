@@ -63,6 +63,7 @@ export class BackgroundQueueManager {
   private suspendedBySystem = false;
   private currentAbort: AbortController | null = null;
   private syncAbort: AbortController | null = null;
+  private activeSyncPromise: Promise<DesktopImportResult | null> | null = null;
   private syncTimer: NodeJS.Timeout | null = null;
   private eloPollTimer: NodeJS.Timeout | null = null;
   private eloPollInFlight = false;
@@ -428,7 +429,8 @@ export class BackgroundQueueManager {
   }
 
   private async onEloPollTick(): Promise<void> {
-    if (this.isShuttingDown || this.paused || this.autoRestartBlocked || this.syncAbort || this.eloPollInFlight) {
+    // v2.5.2 FIX: Keep checking Chess.com even if Stockfish analysis is paused!
+    if (this.isShuttingDown || this.syncAbort || this.eloPollInFlight) {
       return;
     }
     const settings = this.db.getSettings();
@@ -449,7 +451,7 @@ export class BackgroundQueueManager {
   async pollRatingsForChanges(
     fetchStatsImpl: (username: string) => Promise<import('@/types/chess').ChessComStats | null> = fetchStats
   ): Promise<{ detected: boolean; triggeredSync: boolean }> {
-    if (this.isShuttingDown || this.paused || this.autoRestartBlocked || this.syncAbort || this.eloPollInFlight) {
+    if (this.isShuttingDown || this.syncAbort || this.eloPollInFlight) {
       return { detected: false, triggeredSync: false };
     }
     const settings = this.db.getSettings();
@@ -524,6 +526,31 @@ export class BackgroundQueueManager {
     allowFullCatchUp = true,
     fromEloTrigger = false,
     forceRefresh = false
+  ): Promise<DesktopImportResult | null> {
+    if (this.isShuttingDown) return null;
+    const settings = this.db.getSettings();
+    if (!settings.username) return null;
+
+    // v2.5.2 FIX: Never silently drop a manual click when a background poll is already running!
+    // Wait for the in-flight sync to finish and return its real result (or run a forced follow-up).
+    if (this.activeSyncPromise) {
+      const prevRes = await this.activeSyncPromise.catch(() => null);
+      if (!forceRefresh || this.isShuttingDown) return prevRes;
+    }
+
+    const run = this.runSingleChessComSync(allowFullCatchUp, fromEloTrigger, forceRefresh);
+    this.activeSyncPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this.activeSyncPromise === run) this.activeSyncPromise = null;
+    }
+  }
+
+  private async runSingleChessComSync(
+    allowFullCatchUp: boolean,
+    fromEloTrigger: boolean,
+    forceRefresh: boolean
   ): Promise<DesktopImportResult | null> {
     if (this.isShuttingDown) return null;
     const settings = this.db.getSettings();

@@ -3,18 +3,17 @@
 > **Ziel:** Jede neue Agent-Sitzung ohne Gesprächsverlauf soll exakt an diesem Punkt weitermachen können.
 
 ## 1. Was wurde zuletzt gemacht?
-- Kritischer Bugfix **`SIGMA-ANALYSE v2.5.1`** (`BUG-001`–`BUG-009`):
-  - **Live reproduzierte Ursache**: Chess.com's JSON-Archiv `/games/2026/12` (191 Partien) hing hinter dem offiziellen PGN-Archiv `/games/2026/12/pgn` (192 Partien inkl. `withoutMax` vs. `tymon301017`) zurück!
-  - `electron/chesscomClient.ts`: Neuer offizieller `/pgn`-Abgleich (`parseMonthlyPgnArchiveToRawGames` + `fetchMonthlyPgnArchiveGames`) bei `update`/`latest`-Prüfungen des aktuellen Monats (auch bei JSON `HTTP 304`), `forceRefresh: true` umgeht bedingte ETag-Header bei manuellen Klicks, ehrliche Archiv-Diagnosemeldungen statt *„Gesamthistorie vollständig synchronisiert“*.
-  - `electron/database.ts`: Endpoint-übergreifender Duplikatschutz (`findMatchingDuplicateGameId`) verhindert doppelte Einträge zwischen `cc:<numeric>`, `cc:<uuid>` und `pgn:<hash>` über ID/URL + Spieler/Zeitkontrolle/Zeitfenster/Zug-Fingerprint.
-  - `electron/backgroundWorker.ts` & `electron/main.ts` & `src/components/providers/DesktopProvider.tsx` & `src/types/ipc.ts`: Beide Buttons (**„Profil aktualisieren“** & **„Neue Partien prüfen“**) nutzen nun denselben Sync-Dienst (`checkNewGamesFromChessCom(false, false, true)`). Neue Partien werden **unabhängig von Elo-Änderungen** erkannt & sofort priorisiert eingereiht. Zudem Shutdown-Guard im `startLoop()`-`catch`.
-  - Neue Testsuite: `tests/v251SyncBugfix.test.ts`.
+- Update **`SIGMA-ANALYSE v2.5.2`** (`BUG-011`):
+  - **Live-Diagnose `2026-12-28 15:50 CET`**: `withoutmax` ist zu 100 % synchron (`883` Partien, alle `195` Dezember-Partien bis `Artemis_00228` `2026-12-27T20:47:45Z`). Chess.com's Cloudflare-Cache lieferte live **`cf-cache-status: HIT`, `age: 1472s` (~24,5 Min.)** auf `/stats` und `/profile` trotz `Cache-Control: no-cache` und Query-Parametern!
+  - `electron/backgroundWorker.ts`: `activeSyncPromise` (kein stilles `null` bei parallelem Klick); `onEloPollTick` / `pollRatingsForChanges` laufen jetzt auch bei pausierter Stockfish-Analyse.
+  - `electron/eloWatcher.ts`: `ELO_POLL_INTERVAL_MS` von `90s` auf **`60s`**.
+  - `electron/chesscomClient.ts`: Immer die neuesten 20 Partien aus `/pgn` gegen JSON prüfen (auch bei gleicher Partienzahl) + HTTP-`Age`-Header (`apiCacheAgeSeconds`) ehrlich in `diagnosticMessage` ausweisen.
+  - `electron/main.ts`, `src/types/ipc.ts`, `src/components/providers/DesktopProvider.tsx`: `refreshProfile` gibt `{ profile, sync }` zurück und zeigt das echte Ergebnis im Toast an.
+  - `tests/v251SyncBugfix.test.ts`: Neuer Test für `Age`-Header & `/pgn`-Fund bei gleicher Anzahl.
 
 ## 2. Wo wurde aufgehört?
-- **Alle Aufgaben bis einschließlich `BUG-001`–`BUG-010` sind abgeschlossen (`[x] DONE`).**
-- Veröffentlichtes Release: **`v2.5.1`** (Tag auf `5a04971`): https://github.com/Maxknuff/SIGMAANALYSE/releases/tag/v2.5.1
-  - `SIGMA-ANALYSE.Setup.2.5.1.exe` (`110.940.383` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.1/SIGMA-ANALYSE.Setup.2.5.1.exe
-  - `SIGMA-ANALYSE-Portable-2.5.1.exe` (`100.445.525` B): https://github.com/Maxknuff/SIGMAANALYSE/releases/download/v2.5.1/SIGMA-ANALYSE-Portable-2.5.1.exe
+- **`typecheck`, `lint` und `test` (`10/10` Dateien, `41/41` Tests) sind grün.**
+- **Offen (`BUG-011`):** Commit & Push, `npm.cmd run dist:win`, Smoke-Test, Git-Tag `v2.5.2`, GitHub-Release mit beiden EXEs, finaler Docs-Checkpoint.
 
 ## 3. Verifizierte Ergebnisse
 - `npm.cmd run typecheck` → Exit 0
